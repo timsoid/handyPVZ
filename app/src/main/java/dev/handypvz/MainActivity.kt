@@ -97,6 +97,9 @@ class MainActivity : AppCompatActivity() {
             view.updatePadding(top = tabsTopPadding + insets.getInsets(WindowInsetsCompat.Type.systemBars()).top)
             insets
         }
+        // WB support is unfinished: keep the tab (and WbActivity entry point) debug-only
+        // so release builds don't expose it to users.
+        findViewById<View>(R.id.tabWb).visibility = if (BuildConfig.DEBUG) View.VISIBLE else View.GONE
         tabs.check(R.id.tabOzon)
         tabs.addOnButtonCheckedListener { _, buttonId, checked ->
             if (buttonId == R.id.tabWb && checked) {

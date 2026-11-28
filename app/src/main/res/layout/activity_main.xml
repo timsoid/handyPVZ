@@ -34,9 +34,10 @@
             android:layout_weight="1"
             android:text="WB"
             android:textColor="@color/marketplace_tab_text"
-            android:visibility="gone"
             app:backgroundTint="@color/marketplace_tab_background"
             app:strokeColor="@color/marketplace_tab_background" />
+        <!-- Visibility is set programmatically in MainActivity based on BuildConfig.DEBUG:
+             WB support is unfinished and must stay hidden in release builds. -->
     </com.google.android.material.button.MaterialButtonToggleGroup>
 
     <WebView
