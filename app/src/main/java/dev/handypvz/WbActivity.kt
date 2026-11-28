@@ -156,13 +156,34 @@ class WbActivity : AppCompatActivity() {
         status.setTextColor(getColor(R.color.status_warn))
         status.setText(R.string.status_refreshing)
         fetchJob = lifecycleScope.launch {
-            val qr = WbFetcher(webView).fetch()
+            val result = WbFetcher(webView).fetch()
             refresh.isEnabled = true
-            if (qr == null || !send(WbBridgeService.SAVE, qr)) {
-                // An absent image could be login, a slow page, no orders, or a network error.
-                // Until those cases are verified in WebView, preserve the last saved code.
-                status.setTextColor(getColor(R.color.status_err))
-                status.setText(if (mainFrameError) R.string.wb_network_error else R.string.wb_fetch_failed)
+            when {
+                result is WbFetchResult.Success -> {
+                    if (!send(WbBridgeService.SAVE, result.qrData)) {
+                        status.setTextColor(getColor(R.color.status_err))
+                        status.setText(R.string.wb_fetch_failed)
+                    }
+                }
+                mainFrameError -> {
+                    status.setTextColor(getColor(R.color.status_err))
+                    status.setText(R.string.wb_network_error)
+                }
+                result is WbFetchResult.LoginRequired -> {
+                    send(WbBridgeService.LOGOUT)
+                    status.setTextColor(getColor(R.color.status_warn))
+                    status.setText(R.string.wb_login_required)
+                }
+                result is WbFetchResult.NoOrder -> {
+                    send(WbBridgeService.NO_ORDER)
+                    status.setTextColor(getColor(R.color.status_idle))
+                    status.setText(R.string.wb_no_orders)
+                }
+                else -> {
+                    // An absent image may still be a slow page: preserve the last saved code.
+                    status.setTextColor(getColor(R.color.status_err))
+                    status.setText(R.string.wb_fetch_failed)
+                }
             }
         }
     }
@@ -206,10 +227,28 @@ class WbActivity : AppCompatActivity() {
     }
 
     private fun showState(state: String) {
-        val ready = state == "ready"
-        loginNote.visibility = if (ready) View.GONE else View.VISIBLE
-        status.setTextColor(getColor(if (ready) R.color.status_ok else R.color.status_warn))
-        status.setText(if (ready) R.string.wb_ready else R.string.wb_no_code)
+        when (state) {
+            "ready" -> {
+                loginNote.visibility = View.GONE
+                status.setTextColor(getColor(R.color.status_ok))
+                status.setText(R.string.wb_ready)
+            }
+            "no_order" -> {
+                loginNote.visibility = View.VISIBLE
+                status.setTextColor(getColor(R.color.status_idle))
+                status.setText(R.string.wb_no_orders)
+            }
+            "login_required" -> {
+                loginNote.visibility = View.VISIBLE
+                status.setTextColor(getColor(R.color.status_warn))
+                status.setText(R.string.wb_login_required)
+            }
+            else -> {
+                loginNote.visibility = View.VISIBLE
+                status.setTextColor(getColor(R.color.status_warn))
+                status.setText(R.string.wb_no_code)
+            }
+        }
     }
 
     private fun showHelp() {

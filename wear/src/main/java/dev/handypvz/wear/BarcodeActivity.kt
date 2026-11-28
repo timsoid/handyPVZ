@@ -37,6 +37,11 @@ class BarcodeActivity : Activity() {
     private var job: Job? = null
     private var lastRequestMs = 0L
     private var lastOzonRequestMs = 0L
+    private var selected: Marketplace? = null
+    private var lastPreferred: Marketplace? = null
+    private var bothAvailable = false
+
+    private enum class Marketplace { OZON, WB }
     private val handler = Handler(Looper.getMainLooper())
     private val reconnectRequest = Runnable { requestRefresh() }
     private val capabilityListener = CapabilityClient.OnCapabilityChangedListener { capability ->
@@ -62,6 +67,7 @@ class BarcodeActivity : Activity() {
         messageText = findViewById(R.id.messageText)
         contactText = findViewById(R.id.contactText)
         backgroundImage = findViewById(R.id.backgroundImage)
+        findViewById<View>(R.id.root).setOnClickListener { onScreenTap() }
 
         // Позиции заданы долями высоты экрана, чтобы не зависеть от конкретного разрешения.
         val height = resources.displayMetrics.heightPixels
@@ -91,6 +97,9 @@ class BarcodeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         keepAwakeFor60Seconds()
+        // Re-select the marketplace from the fresh snapshot every time the screen is opened.
+        selected = null
+        lastPreferred = null
         Wearable.getCapabilityClient(applicationContext).addListener(capabilityListener, PHONE_CAPABILITY)
         requestRefresh()
         job?.cancel()
@@ -102,24 +111,81 @@ class BarcodeActivity : Activity() {
     private fun renderSnapshot(snapshot: WearSnapshot) {
         currentSnapshot = snapshot
         val ozon = snapshot.ozon?.takeIf { snapshot.ozonState == "ready" }
-        labelText.text = "Ozon"
+        val wb = snapshot.wb?.takeIf { snapshot.wbState == "ready" }
+        val today = LocalDate.now(MSK).toEpochDay()
+        val now = System.currentTimeMillis()
+
+        val ozonFresh = ozon != null && ozon.epochDay == today
+        val wbFresh = wb != null && !wb.isStale(now, today)
+
+        // Default marketplace when the screen opens: a fresh code wins; Ozon wins ties.
+        val preferred: Marketplace? = when {
+            ozon == null && wb == null -> null
+            ozon == null -> Marketplace.WB
+            wb == null -> Marketplace.OZON
+            ozonFresh && !wbFresh -> Marketplace.OZON
+            !ozonFresh && wbFresh -> Marketplace.WB
+            else -> Marketplace.OZON
+        }
+        if (preferred != lastPreferred) {
+            lastPreferred = preferred
+            selected = preferred
+        }
+        bothAvailable = ozon != null && wb != null
+
         val updateRequired = (snapshot.requiredWearVersionCode ?: 0) > BuildConfig.VERSION_CODE
+        val target = selected ?: preferred
+        when {
+            target == Marketplace.WB && wb != null -> {
+                setLabel(getString(R.string.wear_marketplace_wb), updateRequired)
+                backgroundImage.setImageResource(R.drawable.bg_wb)
+                showWb(wb)
+            }
+            target == Marketplace.OZON && ozon != null -> {
+                setLabel(getString(R.string.wear_marketplace_ozon), updateRequired)
+                backgroundImage.setImageResource(R.drawable.bg_barcode)
+                render(ozon)
+            }
+            else -> {
+                setLabel(getString(R.string.wear_marketplace_ozon), updateRequired)
+                backgroundImage.setImageResource(R.drawable.bg_barcode)
+                renderEmpty(snapshot)
+            }
+        }
+        if (bothAvailable) appendSwitchHint()
+    }
+
+    private fun setLabel(text: String, updateRequired: Boolean) {
+        labelText.text = text
         if (updateRequired) labelText.append(" · ${getString(R.string.wear_update_needed)}")
         labelText.setTextColor(getColor(if (updateRequired) R.color.status_warn else R.color.text_muted))
         labelText.contentDescription = labelText.text
-        backgroundImage.setImageResource(R.drawable.bg_barcode)
-        if (ozon != null) {
-            render(ozon)
-        } else {
-            showMessage(getString(if (snapshot.ozonState == "no_order") R.string.wear_no_orders else R.string.wear_no_code))
-            contactText.text = snapshot.lastPhoneContact?.let {
-                val date = java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
-                    .format(DateTimeFormatter.ofPattern("dd.MM.yy 'в' HH:mm"))
-                getString(R.string.wear_phone_last_contact, date)
-            } ?: getString(R.string.wear_phone_no_contact)
-            contactText.visibility = View.VISIBLE
-            if (snapshot.ozonState == "unknown") requestRefresh(true)
+    }
+
+    private fun renderEmpty(snapshot: WearSnapshot) {
+        val noOrders = snapshot.ozonState == "no_order" || snapshot.wbState == "no_order"
+        showMessage(getString(if (noOrders) R.string.wear_no_orders else R.string.wear_no_code))
+        contactText.text = snapshot.lastPhoneContact?.let {
+            val date = java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("dd.MM.yy 'в' HH:mm"))
+            getString(R.string.wear_phone_last_contact, date)
+        } ?: getString(R.string.wear_phone_no_contact)
+        contactText.visibility = View.VISIBLE
+        if (snapshot.ozonState == "unknown") requestRefresh(true)
+    }
+
+    private fun appendSwitchHint() {
+        if (statusText.visibility != View.VISIBLE) return
+        statusText.append(" · ${getString(R.string.wear_switch_hint)}")
+    }
+
+    private fun onScreenTap() {
+        if (!bothAvailable) return
+        selected = when (selected) {
+            Marketplace.OZON -> Marketplace.WB
+            else -> Marketplace.OZON
         }
+        currentSnapshot?.let { renderSnapshot(it) }
     }
 
     private fun showWb(wb: WearStoredWbCode) {
@@ -139,15 +205,21 @@ class BarcodeActivity : Activity() {
         statusText.visibility = View.VISIBLE
         messageText.visibility = View.GONE
         contactText.visibility = View.GONE
-        val expired = wb.expiresAt != null && wb.expiresAt <= System.currentTimeMillis()
+        val today = LocalDate.now(MSK).toEpochDay()
+        val stale = wb.isStale(System.currentTimeMillis(), today)
+        val expiry = wb.expiresAt
+        val unknownExpiry = expiry == null
         statusText.text = when {
-            expired -> getString(R.string.wear_wb_expired)
-            wb.expiresAt == null -> getString(R.string.wear_wb_unknown_expiry)
-            else -> getString(R.string.wear_wb_expiry,
-                java.time.Instant.ofEpochMilli(wb.expiresAt).atZone(MSK)
+            unknownExpiry && wb.savedAt == null -> getString(R.string.wear_wb_unknown_expiry)
+            unknownExpiry && stale -> getString(R.string.wear_stale)
+            stale -> getString(R.string.wear_wb_expired)
+            expiry != null -> getString(R.string.wear_wb_expiry,
+                java.time.Instant.ofEpochMilli(expiry).atZone(MSK)
                     .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")))
+            else -> getString(R.string.wear_wb_unknown_expiry)
         }
-        statusText.setTextColor(getColor(if (expired || wb.expiresAt == null) R.color.status_warn else R.color.status_ok))
+        statusText.setTextColor(getColor(if (stale || unknownExpiry) R.color.status_warn else R.color.status_ok))
+        if (stale) requestRefresh(true)
     }
 
     private fun render(stored: WearStoredCode?) {

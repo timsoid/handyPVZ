@@ -9,11 +9,26 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 private val Context.dataStore by preferencesDataStore("handypvz")
 
+private val MSK: ZoneId = ZoneId.of("Europe/Moscow")
+
 data class WearStoredCode(val code: String, val epochDay: Long)
-data class WearStoredWbCode(val qrData: String, val expiresAt: Long?)
+data class WearStoredWbCode(val qrData: String, val expiresAt: Long?, val savedAt: Long?)
+
+/** See the phone-side [StoredWbCode.isStale]: explicit expiry wins, otherwise save-day (MSK). */
+fun WearStoredWbCode.isStale(
+    now: Long = System.currentTimeMillis(),
+    today: Long = LocalDate.now(MSK).toEpochDay()
+): Boolean = when {
+    expiresAt != null -> expiresAt <= now
+    savedAt != null -> Instant.ofEpochMilli(savedAt).atZone(MSK).toLocalDate().toEpochDay() != today
+    else -> false
+}
 data class WearSnapshot(
     val ozon: WearStoredCode?,
     val ozonState: String,
@@ -39,6 +54,7 @@ object WearCodeStore {
     private val KEY_OZON_STATE = stringPreferencesKey("ozon_state")
     private val KEY_WB_QR = stringPreferencesKey("wb_qr")
     private val KEY_WB_EXPIRY = longPreferencesKey("wb_expiry")
+    private val KEY_WB_SAVED = longPreferencesKey("wb_saved")
     private val KEY_WB_STATE = stringPreferencesKey("wb_state")
     private val KEY_SOURCE = stringPreferencesKey("snapshot_source")
     private val KEY_REVISION = longPreferencesKey("snapshot_revision")
@@ -69,7 +85,7 @@ object WearCodeStore {
             ozon != null -> "ready"
             else -> "unknown"
         }
-        val wb = prefs[KEY_WB_QR]?.let { WearStoredWbCode(it, prefs[KEY_WB_EXPIRY]) }
+        val wb = prefs[KEY_WB_QR]?.let { WearStoredWbCode(it, prefs[KEY_WB_EXPIRY], prefs[KEY_WB_SAVED]) }
         WearSnapshot(ozon, ozonState, wb, prefs[KEY_WB_STATE] ?: "unknown", prefs[KEY_LAST_CONTACT],
             prefs[KEY_REQUIRED_WEAR]?.toInt())
     }.distinctUntilChanged()
@@ -117,9 +133,12 @@ object WearCodeStore {
                 prefs[KEY_WB_QR] = snapshot.wb.qrData
                 if (snapshot.wb.expiresAt != null) prefs[KEY_WB_EXPIRY] = snapshot.wb.expiresAt
                 else prefs.remove(KEY_WB_EXPIRY)
+                if (snapshot.wb.savedAt != null) prefs[KEY_WB_SAVED] = snapshot.wb.savedAt
+                else prefs.remove(KEY_WB_SAVED)
             } else {
                 prefs.remove(KEY_WB_QR)
                 prefs.remove(KEY_WB_EXPIRY)
+                prefs.remove(KEY_WB_SAVED)
             }
         }
     }

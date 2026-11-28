@@ -21,6 +21,8 @@
     <string name="logout_wb_message">Сессия WB будет очищена, потребуется войти заново.</string>
     <string name="wb_ready">QR-код WB получен</string>
     <string name="wb_no_code">Войдите в WB и нажмите «Обновить»</string>
+    <string name="wb_no_orders">Нет заказов к выдаче</string>
+    <string name="wb_login_required">Войдите в аккаунт WB</string>
     <string name="wb_fetch_failed">Не удалось получить QR. Проверьте страницу доставок и подключение.</string>
     <string name="wb_network_error">Не удалось открыть страницу WB. Проверьте подключение.</string>
     <string name="wb_session_cleared">Сессия WB очищена. Войдите заново</string>

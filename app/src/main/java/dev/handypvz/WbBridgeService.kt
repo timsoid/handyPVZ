@@ -1,6 +1,7 @@
 package dev.handypvz
 
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -9,6 +10,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +43,10 @@ class WbBridgeService : Service() {
                         CodeStore.clearWb(applicationContext, "login_required")
                         WearSync.pushSnapshot(applicationContext)
                     }
+                    NO_ORDER -> {
+                        CodeStore.clearWb(applicationContext, "no_order")
+                        WearSync.pushSnapshot(applicationContext)
+                    }
                     GET -> Unit
                     else -> continue
                 }
@@ -70,8 +76,24 @@ class WbBridgeService : Service() {
         const val SAVE = 2
         const val LOGOUT = 3
         const val STATUS = 4
+        const val NO_ORDER = 5
         const val QR = "qr"
         const val STATE = "state"
         const val MAX_QR_BYTES = 8_000
+
+        private const val TAG = "WbBridgeService"
+
+        /**
+         * Kicks off a one-shot WB fetch in the isolated :wb process (never periodic). The fetch
+         * runs in a service so it works without the WB tab being open; the result is reported
+         * back here through the usual SAVE/LOGOUT/NO_ORDER messages.
+         */
+        fun requestRefresh(context: Context) {
+            try {
+                context.startService(Intent(context, WbRefreshService::class.java))
+            } catch (e: Exception) {
+                Log.d(TAG, "WB refresh not started: $e")
+            }
+        }
     }
 }

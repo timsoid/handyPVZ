@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
@@ -14,7 +15,21 @@ import java.util.UUID
 private val Context.dataStore by preferencesDataStore("handypvz")
 
 data class StoredCode(val code: String, val epochDay: Long)
-data class StoredWbCode(val qrData: String, val expiresAt: Long?)
+data class StoredWbCode(val qrData: String, val expiresAt: Long?, val savedAt: Long?)
+
+/**
+ * A WB QR is fresh until its explicit expiry, or — when the site reports no expiry — until the
+ * end of the day it was saved (MSK). An unknown state (no expiry, no save time) is treated as
+ * fresh so a working code is never discarded on a heuristic.
+ */
+fun StoredWbCode.isStale(
+    now: Long = System.currentTimeMillis(),
+    today: Long = LocalDate.now(MSK).toEpochDay()
+): Boolean = when {
+    expiresAt != null -> expiresAt <= now
+    savedAt != null -> Instant.ofEpochMilli(savedAt).atZone(MSK).toLocalDate().toEpochDay() != today
+    else -> false
+}
 
 data class CodeSnapshot(
     val sourceId: String,
@@ -34,6 +49,7 @@ object CodeStore {
     private val KEY_OZON_NO_ORDER_MIGRATED = booleanPreferencesKey("ozon_no_order_migrated")
     private val KEY_WB_QR = stringPreferencesKey("wb_qr")
     private val KEY_WB_EXPIRES_AT = longPreferencesKey("wb_expires_at")
+    private val KEY_WB_SAVED_AT = longPreferencesKey("wb_saved_at")
     private val KEY_WB_STATE = stringPreferencesKey("wb_state")
     private val KEY_REVISION = longPreferencesKey("revision")
     private val KEY_SOURCE_ID = stringPreferencesKey("source_id")
@@ -71,7 +87,7 @@ object CodeStore {
                 prefs.contains(KEY_HAS_ORDER) -> "no_order"
                 else -> "unknown"
             },
-            wb = wbQr?.let { StoredWbCode(it, prefs[KEY_WB_EXPIRES_AT]) },
+            wb = wbQr?.let { StoredWbCode(it, prefs[KEY_WB_EXPIRES_AT], prefs[KEY_WB_SAVED_AT]) },
             wbState = prefs[KEY_WB_STATE] ?: "unknown"
         )
     }
@@ -152,6 +168,7 @@ object CodeStore {
         context.dataStore.edit {
             it[KEY_WB_QR] = qrData
             if (expiresAt == null) it.remove(KEY_WB_EXPIRES_AT) else it[KEY_WB_EXPIRES_AT] = expiresAt
+            it[KEY_WB_SAVED_AT] = System.currentTimeMillis()
             it[KEY_WB_STATE] = "ready"
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
         }
@@ -163,8 +180,11 @@ object CodeStore {
         context.dataStore.edit {
             it.remove(KEY_WB_QR)
             it.remove(KEY_WB_EXPIRES_AT)
+            it.remove(KEY_WB_SAVED_AT)
             it[KEY_WB_STATE] = state
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
         }
     }
 }
+
+private val MSK: ZoneId = ZoneId.of("Europe/Moscow")

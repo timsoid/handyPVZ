@@ -14,16 +14,36 @@ class OzonNotificationService : NotificationListenerService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastFetchMs = 0L
+    private var lastWbFetchMs = 0L
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (!isOzonPackage(sbn.packageName)) return
-        Log.d(TAG, "ozon notification from ${sbn.packageName}")
-        if (System.currentTimeMillis() - lastFetchMs < DEBOUNCE_MS) {
-            Log.d(TAG, "debounced")
-            return
+        when {
+            isOzonPackage(sbn.packageName) -> {
+                Log.d(TAG, "ozon notification from ${sbn.packageName}")
+                if (System.currentTimeMillis() - lastFetchMs < DEBOUNCE_MS) {
+                    Log.d(TAG, "debounced")
+                    return
+                }
+                lastFetchMs = System.currentTimeMillis()
+                scope.launch { fetchAndPush() }
+            }
+            sbn.packageName == WB_APP -> {
+                Log.d(TAG, "wb notification from ${sbn.packageName}")
+                if (System.currentTimeMillis() - lastWbFetchMs < DEBOUNCE_MS) {
+                    Log.d(TAG, "wb debounced")
+                    return
+                }
+                lastWbFetchMs = System.currentTimeMillis()
+                scope.launch { refreshWbIfLoggedIn() }
+            }
         }
-        lastFetchMs = System.currentTimeMillis()
-        scope.launch { fetchAndPush() }
+    }
+
+    private suspend fun refreshWbIfLoggedIn() {
+        val state = CodeStore.snapshot(applicationContext).wbState
+        if (state != "ready" && state != "no_order") return
+        WbBridgeService.requestRefresh(applicationContext)
+        Log.d(TAG, "triggered WB refresh on notification")
     }
 
     private suspend fun fetchAndPush() {
@@ -61,6 +81,7 @@ class OzonNotificationService : NotificationListenerService() {
         private const val TAG = "OzonNotification"
         private const val OZON_APP = "ru.ozon.app.android"
         private const val OZON_FRESH = "ru.ozon.fresh"
+        private const val WB_APP = "com.wildberries.ru"
         private const val DEBOUNCE_MS = 60_000L
         private val MSK: ZoneId = ZoneId.of("Europe/Moscow")
     }

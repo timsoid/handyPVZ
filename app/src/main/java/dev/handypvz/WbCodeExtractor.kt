@@ -8,22 +8,34 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import org.json.JSONObject
 import org.json.JSONTokener
+
+/** The state of the WB delivery page as observed by the injected script. */
+data class WbPageState(val qr: String, val login: Boolean, val ready: Boolean)
 
 /** Extracts the QR image shown on the delivery page; never logs the image or its contents. */
 object WbCodeExtractor {
-    const val JS = """
+    const val STATE_JS = """
         (function() {
             var image = document.querySelector('.delivery-qr__code-wrap img');
-            var src = image ? image.src : '';
-            return src.length <= 262144 ? src : '';
+            var src = (image && image.src && image.src.length <= 262144) ? image.src : '';
+            var href = window.location.href || '';
+            var login = href.indexOf('login') >= 0 || href.indexOf('signin') >= 0 ||
+                !!document.querySelector('input[type=password]');
+            return JSON.stringify({ qr: src, login: login, ready: document.readyState === 'complete' });
         })();
     """
 
-    /** The callback from evaluateJavascript contains a JSON-encoded string. */
-    fun parseImage(raw: String): String? = try {
-        val value = JSONTokener(raw).nextValue() as? String
-        value?.takeIf { it.startsWith(PNG_PREFIX) && it.length <= MAX_DATA_LENGTH }
+    /**
+     * The callback from evaluateJavascript wraps the script's JSON text in another JSON string.
+     * A QR that is absent or not a bounded PNG data URL is reported as empty (not as login).
+     */
+    fun parseState(raw: String): WbPageState? = try {
+        val text = JSONTokener(raw).nextValue() as? String ?: return null
+        val json = JSONObject(text)
+        val qr = json.optString("qr").takeIf { it.startsWith(PNG_PREFIX) && it.length <= MAX_DATA_LENGTH }.orEmpty()
+        WbPageState(qr, json.optBoolean("login"), json.optBoolean("ready"))
     } catch (_: Exception) {
         null
     }

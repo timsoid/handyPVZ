@@ -38,6 +38,11 @@
             android:name=".WbBridgeService"
             android:exported="false" />
 
+        <service
+            android:name=".WbRefreshService"
+            android:exported="false"
+            android:process=":wb" />
+
         <provider
             android:name=".UiStateProvider"
             android:authorities="${applicationId}.ui-state"

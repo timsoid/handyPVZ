@@ -48,6 +48,9 @@ class PhoneMessageService : WearableListenerService() {
         // Legacy requests ask for an Ozon fetch. V2 may request only the saved snapshot.
         if (request != null && !request.second) return
         scope.launch {
+            // A refresh request also refreshes WB (event-driven, never periodic), but only when
+            // a stored WB code is stale or absent.
+            if (request != null) maybeRefreshWb()
             val today = LocalDate.now(MSK).toEpochDay()
             when (val result = OzonFetcher(applicationContext).fetch()) {
                 is FetchResult.Success -> {
@@ -73,6 +76,16 @@ class PhoneMessageService : WearableListenerService() {
                 }
             }
         }
+    }
+
+    private suspend fun maybeRefreshWb() {
+        val snapshot = CodeStore.snapshot(applicationContext)
+        when (snapshot.wbState) {
+            "ready" -> if (snapshot.wb != null && !snapshot.wb.isStale()) return
+            "no_order" -> Unit // re-check whether an order to pick up appeared
+            else -> return // login_required / unknown: nothing to refresh
+        }
+        WbBridgeService.requestRefresh(applicationContext)
     }
 
     companion object {

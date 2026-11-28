@@ -82,7 +82,8 @@ class WearListenerService : WearableListenerService() {
             val qr = wbJson.getString("qrData")
             require(qr.isNotEmpty())
             val expiry = if (wbJson.isNull("expiresAt")) null else wbJson.getLong("expiresAt")
-            WearStoredWbCode(qr, expiry)
+            val savedAt = if (wbJson.isNull("savedAt")) null else wbJson.getLong("savedAt")
+            WearStoredWbCode(qr, expiry, savedAt)
         } else null
         val requiredWear = if (json.has("requiredWearVersionCode"))
             json.getInt("requiredWearVersionCode").also { require(it > 0) } else null
