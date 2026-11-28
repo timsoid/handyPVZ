@@ -183,6 +183,8 @@ class MainActivity : AppCompatActivity() {
 
         refreshButton.setOnClickListener { refreshOzon(notify = true) }
 
+        // Auto-refresh only when the app is opened, not on every tab switch back to Ozon.
+        maybeAutoFetch()
     }
 
     private fun refreshOzon(notify: Boolean) {
@@ -237,7 +239,6 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStoredStatus()
-        maybeAutoFetch()
         updateBatteryUi()
         updateNotificationUi()
         panelController.sync()
