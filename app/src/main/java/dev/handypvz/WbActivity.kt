@@ -47,6 +47,7 @@ class WbActivity : AppCompatActivity() {
     private var mainFrameError = false
     private lateinit var panelController: PanelController
     private lateinit var watchVersionView: WatchVersionStatusView
+    private lateinit var watchConnectionView: WatchConnectionView
     private val replies = Messenger(Handler(Looper.getMainLooper()) { message ->
         if (message.what == WbBridgeService.STATUS) {
             if (message.arg1 == WbBridgeService.LOGOUT && logoutPending) {
@@ -82,9 +83,14 @@ class WbActivity : AppCompatActivity() {
         loginNote = findViewById(R.id.loginNote)
         refresh = findViewById(R.id.refreshButton)
         panelController = PanelController(this)
-        watchVersionView = WatchVersionStatusView(this, findViewById(R.id.watchVersionStatus)) {
+        watchVersionView = WatchVersionStatusView(
+            this,
+            findViewById(R.id.watchVersionStatus),
+            onlyWhenUpdateRequired = true
+        ) {
             panelController.setWatchUpdateRequired(it)
         }.also { it.start() }
+        watchConnectionView = WatchConnectionView(this, findViewById(R.id.watchConnectionStatus)).also { it.start() }
         loginNote.setText(R.string.wb_login_note)
         findViewById<View>(R.id.notifDesc).visibility = View.GONE
         findViewById<View>(R.id.notifButton).visibility = View.GONE
@@ -272,11 +278,13 @@ class WbActivity : AppCompatActivity() {
         super.onResume()
         panelController.sync()
         WearSync.requestWatchVersion(this)
+        watchConnectionView.refresh()
     }
 
     override fun onDestroy() {
         fetchJob?.cancel()
         watchVersionView.stop()
+        watchConnectionView.stop()
         if (bound) unbindService(connection)
         webView.destroy()
         super.onDestroy()
