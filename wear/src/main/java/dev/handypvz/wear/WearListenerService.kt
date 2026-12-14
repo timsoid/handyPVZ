@@ -71,7 +71,7 @@ class WearListenerService : WearableListenerService() {
         val wbJson = json.getJSONObject("wb")
         val ozonState = ozonJson.getString("state")
         val wbState = wbJson.getString("state")
-        val states = setOf("unknown", "ready", "no_order", "login_required")
+        val states = setOf("unknown", "ready", "no_order", "in_transit", "login_required")
         require(ozonState in states && wbState in states)
         val ozon = if (ozonState == "ready") {
             val barcode = ozonJson.getString("barcode")
@@ -83,7 +83,8 @@ class WearListenerService : WearableListenerService() {
             require(qr.isNotEmpty())
             val expiry = if (wbJson.isNull("expiresAt")) null else wbJson.getLong("expiresAt")
             val savedAt = if (wbJson.isNull("savedAt")) null else wbJson.getLong("savedAt")
-            WearStoredWbCode(qr, expiry, savedAt)
+            val pickup = if (wbJson.isNull("pickupCode")) null else wbJson.getString("pickupCode")
+            WearStoredWbCode(qr, expiry, savedAt, pickup)
         } else null
         val requiredWear = if (json.has("requiredWearVersionCode"))
             json.getInt("requiredWearVersionCode").also { require(it > 0) } else null

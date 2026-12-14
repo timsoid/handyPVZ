@@ -46,6 +46,13 @@
         android:layout_height="0dp"
         android:layout_weight="1" />
 
+    <WebView
+        android:id="@+id/wbWebView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/bottomPanel"
         android:layout_width="match_parent"
@@ -239,7 +246,7 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/notifButton"
-            style="@style/Widget.HandyPVZ.Button.Tonal"
+            style="@style/Widget.HandyPVZ.Button.Alert"
             android:layout_width="match_parent"
             android:layout_height="48dp"
             android:layout_marginTop="8dp"
@@ -256,7 +263,7 @@
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/batteryButton"
-            style="@style/Widget.HandyPVZ.Button.Tonal"
+            style="@style/Widget.HandyPVZ.Button.Alert"
             android:layout_width="match_parent"
             android:layout_height="48dp"
             android:layout_marginTop="8dp"

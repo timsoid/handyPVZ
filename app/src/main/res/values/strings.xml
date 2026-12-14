@@ -48,12 +48,22 @@
     <string name="notif_fail_text">Открой приложение и проверь</string>
     <string name="notif_order_title">Заказ в ПВЗ</string>
     <string name="notif_order_text">Штрих-код получен</string>
-    <string name="status_no_orders">Вижу заказы, но сейчас нечего забирать</string>
+    <string name="notif_orders_channel">Коды выдачи</string>
+    <string name="notif_orders_channel_desc">Уведомления о новых кодах выдачи</string>
+    <string name="notif_wb_session_title">Сессия WB истекла</string>
+    <string name="notif_wb_session_text">Откройте приложение и войдите в аккаунт Wildberries заново</string>
+    <string name="notif_wb_order_title">Заказ в ПВЗ WB</string>
+    <string name="notif_wb_order_text">QR-код получен и отправлен на часы</string>
+    <string name="notif_wb_order_text_code">QR-код получен (код %1$s)</string>
+    <string name="status_no_orders">Нет заказов к выдаче</string>
+    <string name="status_logged_in_orders">Вход выполнен, вижу страницу заказов</string>
     <string name="battery_desc">Разрешите фоновую работу, чтобы приложение само следило за заказом и отправляло код на часы. Проверки редкие и почти не расходуют батарею.</string>
     <string name="battery_btn">Разрешить фоновую работу</string>
     <string name="btn_donate">Поддержать проект</string>
     <string name="btn_help">Справка</string>
     <string name="btn_install_watch">Установить на часы</string>
+    <string name="test_inject_codes">Отправить на часы коды для тестов</string>
+    <string name="test_injected">Тестовые коды записаны и отправлены на часы (Ozon: %1$s, WB: 123 456)</string>
     <string name="help_title">Справка</string>
     <string name="help_close">Закрыть</string>
     <string name="watch_title">Установка на часы</string>
@@ -61,7 +71,8 @@
     <string name="watch_steps"><![CDATA[<b>1.</b> На часах: Настройки → О часах → Сведения о ПО → 7 раз нажмите на «Номер сборки» (если режим разработчика уже включён, пропустите).<br><br>
 <b>2.</b> В разделе «Для разработчиков» (или «Параметры разработчика») включите «Отладка по ADB» и «Отладка по Wi-Fi» (или «Беспроводная отладка»).<br><br>
 <b>3.</b> Откройте «Отладка по Wi-Fi» («Беспроводная отладка») и нажмите «Подключить новое устройство»: на часах появятся IP-адрес с портом и 6-значный код. Оставьте этот экран открытым.<br><br>
-<b>4.</b> Введите код ниже и нажмите «Установить». IP-адрес и порт найдутся сами; если нет, впишите их вручную.]]></string>
+<b>4.</b> Введите код ниже и нажмите «Установить». IP-адрес и порт найдутся сами; если нет, впишите их вручную.<br><br>
+<b>Если сопряжение не проходит:</b> на часах в настройках «Беспроводная отладка» («Отладка по Wi-Fi») удалите предыдущие сопряжения и попробуйте снова.]]></string>
     <string name="watch_field_pair_host">IP-адрес и порт сопряжения</string>
     <string name="watch_field_pair_host_helper">Например 192.168.1.50:37215</string>
     <string name="watch_field_code">Код сопряжения</string>
@@ -85,11 +96,15 @@
     <string name="login_note">Мы не храним и не отправляем данные для входа: вы входите на обычной странице Ozon выше, как в браузере на телефоне.</string>
     <string name="login_warning">Важно: не нажимайте «Войти через приложение» — входите по номеру телефона или почте и коду из SMS или из приложения.</string>
     <string name="help_how_title">Как это работает</string>
-    <string name="help_how_text">Войдите в профиль Ozon прямо в приложении. Когда посылка готова к выдаче, нажмите «Обновить»: приложение отправит код на часы с Wear OS.\n\nКод обновляется по уведомлению и по запросу часов. Он меняется каждый день в 00:00 МСК: если на часах отметка «УСТАРЕЛ», откройте приложение на часах или нажмите «Обновить».</string>
+    <string name="help_how_text">Войдите в профиль прямо в приложении. Когда посылка готова к выдаче, нажмите «Обновить»: приложение отправит код на часы с Wear OS.\n\nКод обновляется по уведомлению и по запросу часов. Он меняется каждый день в 00:00 МСК: если на часах отметка «УСТАРЕЛ», откройте приложение на часах или нажмите «Обновить».</string>
+    <string name="help_watch_gestures_title">Жесты на часах</string>
+    <string name="help_watch_gestures_text">Тап по экрану — сменить яркость.\nСвайп по экрану — переключить Ozon и WB (когда доступны оба кода).</string>
+    <string name="help_wb_title">Wildberries</string>
+    <string name="help_wb_text">Для WB доступ к уведомлениям Ozon не нужен. WB сам проверяет новый QR-код раз в час (кроме ночи) и обновляет его на часах.</string>
     <string name="help_important_title">Важно: уведомления Ozon</string>
     <string name="help_important_text">В приложении Ozon должны быть включены уведомления о новых посылках. Тогда handyPVZ сам подхватит код, как только посылка придёт. Так сделано намеренно: приложение не опрашивает Ozon постоянно в фоне, ведь такая активность выглядит подозрительно, и Ozon может закрыть вашу сессию.</string>
     <string name="help_privacy_title">Ваши данные</string>
-    <string name="help_privacy_text">Код и данные заказов остаются на ваших устройствах. Логин и пароль приложение не видит: вход выполняется на странице Ozon. Для обезличенной статистики используется Яндекс AppMetrica.</string>
+    <string name="help_privacy_text">Код и данные заказов остаются на ваших устройствах. Логин и пароль приложение не видит: вход выполняется на странице маркетплейса. Для обезличенной статистики используется Яндекс AppMetrica.</string>
     <string name="help_link_github">GitHub</string>
     <string name="help_link_telegram">Telegram</string>
     <string name="help_links_caption">GitHub: новые версии. Telegram: вопросы, баги и предложения.</string>

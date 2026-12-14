@@ -70,8 +70,8 @@ android {
         buildConfigField("String", "REQUIRED_WEAR_VERSION_NAME", "\"${libs.versions.wearAppName.get()}\"")
         minSdk = 30
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.1.0"
         // Real devices only (phones and watches are ARM): drops x86 emulator native libs
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -117,6 +117,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.play.services.wearable)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.zxing.core)
     implementation(libs.appmetrica) // Yandex AppMetrica analytics
     // ADB over Wi-Fi (TLS pairing + connect) used to install the :wear APK on the watch

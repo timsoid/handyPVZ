@@ -41,9 +41,11 @@ class OzonNotificationService : NotificationListenerService() {
 
     private suspend fun refreshWbIfLoggedIn() {
         val state = CodeStore.snapshot(applicationContext).wbState
-        if (state != "ready" && state != "no_order") return
-        WbBridgeService.requestRefresh(applicationContext)
-        Log.d(TAG, "triggered WB refresh on notification")
+        // "in_transit" must also refresh: an order on its way can become ready, and that is
+        // exactly when the WB app posts a "ready for pickup" notification.
+        if (state != "ready" && state != "no_order" && state != "in_transit") return
+        WbRefreshService.requestRefresh(applicationContext)
+        Log.d(TAG, "triggered WB refresh on notification (state=$state)")
     }
 
     private suspend fun fetchAndPush() {
@@ -61,12 +63,13 @@ class OzonNotificationService : NotificationListenerService() {
                 Log.d(TAG, "no order to pick up on notification")
             }
             is FetchResult.CodeUnavailable -> {
-                if (CodeStore.markOzonUnavailable(applicationContext)) WearSync.pushSnapshot(applicationContext)
                 Log.d(TAG, "code unavailable on notification")
             }
             is FetchResult.SessionExpired -> {
-                Notifier.sessionExpired(applicationContext)
-                Log.d(TAG, "session expired on notification")
+                val wasActive = CodeStore.isOzonSessionActive(applicationContext)
+                CodeStore.markOzonSessionExpired(applicationContext)
+                if (wasActive) Notifier.sessionExpired(applicationContext)
+                Log.d(TAG, "session expired on notification (wasActive=$wasActive)")
             }
             is FetchResult.NetworkError -> {
                 Log.d(TAG, "network error on notification")

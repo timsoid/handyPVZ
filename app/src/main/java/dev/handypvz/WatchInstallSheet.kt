@@ -1,5 +1,6 @@
 package dev.handypvz
 
+import android.content.Context
 import android.text.Editable
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
@@ -49,6 +50,8 @@ class WatchInstallSheet(private val activity: AppCompatActivity) {
     private var hostEditedByUser = false
     private var settingHostProgrammatically = false
 
+    private val prefs get() = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     // Pairing codes are single-use: remember what was already paired in this session
     private var pairedHost: String? = null
     private var pairedCode: String? = null
@@ -71,6 +74,14 @@ class WatchInstallSheet(private val activity: AppCompatActivity) {
                 HtmlCompat.fromHtml(activity.getString(R.string.watch_footer), HtmlCompat.FROM_HTML_MODE_LEGACY)
             )
             movementMethod = LinkMovementMethod.getInstance()
+        }
+
+        // Pre-fill the last used host; discovery may overwrite it while the watch is visible.
+        val savedHost = loadPrefs()
+        if (savedHost.isNotBlank()) {
+            settingHostProgrammatically = true
+            hostInput.setText(savedHost)
+            settingHostProgrammatically = false
         }
 
         hostInput.addTextChangedListener(object : TextWatcher {
@@ -100,12 +111,19 @@ class WatchInstallSheet(private val activity: AppCompatActivity) {
             }
         }
         dialog.setOnDismissListener {
+            savePrefs(hostInput.text?.toString().orEmpty())
             versionView.stop()
             handle.stop()
             job?.cancel()
         }
         dialog.show()
     }
+
+    private fun savePrefs(host: String) {
+        prefs.edit().putString(KEY_HOST, host.trim()).apply()
+    }
+
+    private fun loadPrefs(): String = prefs.getString(KEY_HOST, null).orEmpty()
 
     private fun clearErrorWatcher(layout: TextInputLayout) = object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) = Unit
@@ -226,5 +244,7 @@ class WatchInstallSheet(private val activity: AppCompatActivity) {
     private companion object {
         val IPV4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
         val CODE = Regex("""^\d{6}$""")
+        const val PREFS_NAME = "watch_install"
+        const val KEY_HOST = "host"
     }
 }

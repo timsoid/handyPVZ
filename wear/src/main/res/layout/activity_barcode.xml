@@ -74,4 +74,31 @@
         android:textColor="@color/text_muted"
         android:textSize="10sp"
         android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/pageIndicatorText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="6dp"
+        android:letterSpacing="0.1"
+        android:textColor="@color/text_muted"
+        android:textSize="18sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/brightnessHudText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_brightness_hud"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
+        android:textColor="@color/text_primary"
+        android:textSize="12sp"
+        android:alpha="0"
+        android:visibility="invisible" />
 </FrameLayout>

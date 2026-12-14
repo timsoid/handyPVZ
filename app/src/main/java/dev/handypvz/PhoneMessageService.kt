@@ -64,11 +64,12 @@ class PhoneMessageService : WearableListenerService() {
                 }
                 is FetchResult.CodeUnavailable -> {
                     Log.d(TAG, "watch request: code unavailable")
-                    if (CodeStore.markOzonUnavailable(applicationContext)) WearSync.pushSnapshot(applicationContext)
                 }
                 is FetchResult.SessionExpired -> {
-                    Log.d(TAG, "watch request: session expired")
-                    Notifier.sessionExpired(applicationContext)
+                    val wasActive = CodeStore.isOzonSessionActive(applicationContext)
+                    CodeStore.markOzonSessionExpired(applicationContext)
+                    if (wasActive) Notifier.sessionExpired(applicationContext)
+                    Log.d(TAG, "watch request: session expired (wasActive=$wasActive)")
                     WearSync.pushSnapshot(applicationContext)
                 }
                 is FetchResult.NetworkError -> {
@@ -82,10 +83,10 @@ class PhoneMessageService : WearableListenerService() {
         val snapshot = CodeStore.snapshot(applicationContext)
         when (snapshot.wbState) {
             "ready" -> if (snapshot.wb != null && !snapshot.wb.isStale()) return
-            "no_order" -> Unit // re-check whether an order to pick up appeared
+            "no_order", "in_transit" -> Unit // re-check whether an order became ready
             else -> return // login_required / unknown: nothing to refresh
         }
-        WbBridgeService.requestRefresh(applicationContext)
+        WbRefreshService.requestRefresh(applicationContext)
     }
 
     companion object {

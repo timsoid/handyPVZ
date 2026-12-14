@@ -12,18 +12,139 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /** The state of the WB delivery page as observed by the injected script. */
-data class WbPageState(val qr: String, val login: Boolean, val ready: Boolean)
+data class WbPageState(
+    val qr: String,
+    val code: String,
+    val login: Boolean,
+    val ready: Boolean,
+    val hasReady: Boolean,
+    val hasInTransit: Boolean,
+    val isEmpty: Boolean
+)
+
+/** Classification of the WB delivery page into ready / in-transit / empty. */
+data class WbOrderStatus(val hasReady: Boolean, val hasInTransit: Boolean, val isEmpty: Boolean)
+
+/**
+ * Classifies the page from the statuses of the product cards (e.g. "Сборка"). The page-wide text is
+ * not reliable: WB always renders the personal "Покажите QR-код или назовите код…" block, even when
+ * the only order is still being assembled. Falls back to the page text only when the page has no
+ * product status elements at all. A status that is not a known in-transit one is treated as ready
+ * (fail-open), so a pickup is never missed because WB reworded its "ready" label.
+ */
+fun classifyPage(statuses: List<String>, text: String): WbOrderStatus {
+    val empty = EMPTY_MARKERS.any { text.contains(it, ignoreCase = true) }
+    if (statuses.isEmpty()) {
+        return WbOrderStatus(
+            hasReady = FALLBACK_READY_MARKERS.any { text.contains(it, ignoreCase = true) },
+            hasInTransit = IN_TRANSIT_MARKERS.any { text.contains(it, ignoreCase = true) },
+            isEmpty = empty
+        )
+    }
+    var ready = false
+    var transit = false
+    for (status in statuses) {
+        when {
+            READY_STATUS_MARKERS.any { status.contains(it, ignoreCase = true) } -> ready = true
+            IN_TRANSIT_MARKERS.any { status.contains(it, ignoreCase = true) } -> transit = true
+            else -> ready = true
+        }
+    }
+    return WbOrderStatus(ready, transit, empty)
+}
+
+/** Statuses of a single product card that mean the order can be picked up. */
+private val READY_STATUS_MARKERS = listOf(
+    "Готов к получению",
+    "Готов к выдаче",
+    "В пункте выдачи",
+    "Можно забирать",
+    "Ожидает в пункте",
+    "Ожидает получения",
+    "Ждёт в пункте"
+)
+/** Page-text markers used only when the page has no product statuses. The QR block text
+ *  ("Покажите QR", "назовите код", "чтобы получить заказ") is deliberately absent: it is always shown. */
+private val FALLBACK_READY_MARKERS = listOf("Готов к получению", "Можно забирать")
+private val IN_TRANSIT_MARKERS = listOf(
+    "В пути", "Оформлен", "Отправлен", "Едет в пункт выдачи",
+    "Сборка", "Собирается", "Доставляется", "Ожидает отправки"
+)
+private val EMPTY_MARKERS = listOf("Заказов пока нет", "Пока нет заказов", "Нет активных заказов")
 
 /** Extracts the QR image shown on the delivery page; never logs the image or its contents. */
 object WbCodeExtractor {
     const val STATE_JS = """
         (function() {
-            var image = document.querySelector('.delivery-qr__code-wrap img');
-            var src = (image && image.src && image.src.length <= 262144) ? image.src : '';
+            var imgs = document.querySelectorAll('.delivery-qr__code-wrap img, img[src^="data:image/png;base64,"]');
+            var best = null;
+            for (var i = 0; i < imgs.length; i++) {
+                var img = imgs[i];
+                var src = img.src || '';
+                if (src.indexOf('data:image/png;base64,') !== 0 || src.length > 262144) continue;
+                var rect = img.getBoundingClientRect();
+                var visible = rect.width > 1 && rect.height > 1;
+                var w = img.naturalWidth || rect.width || 0;
+                if (!best) { best = { src: src, w: w, visible: visible }; continue; }
+                if (visible !== best.visible) { if (visible) best = { src: src, w: w, visible: visible }; continue; }
+                if (w > best.w) best = { src: src, w: w, visible: visible };
+            }
+            var src = best ? best.src : '';
+            var t = (document.body && document.body.innerText) || '';
+            var cm = t.match(/назовите\s+код\s*(\d{3})\D*(\d{3})/i);
+            var code = cm ? (cm[1] + cm[2]) : '';
             var href = window.location.href || '';
             var login = href.indexOf('login') >= 0 || href.indexOf('signin') >= 0 ||
                 !!document.querySelector('input[type=password]');
-            return JSON.stringify({ qr: src, login: login, ready: document.readyState === 'complete' });
+            var statuses = [];
+            var els = document.querySelectorAll('.delivery-block__item [class*="statusText"]');
+            for (var j = 0; j < els.length; j++) {
+                if (els[j].querySelector('[class*="statusText"]')) continue;
+                var st = (els[j].innerText || '').trim();
+                if (st && statuses.indexOf(st) < 0) statuses.push(st);
+            }
+            return JSON.stringify({ qr: src, code: code, login: login, ready: document.readyState === 'complete', text: t, statuses: statuses });
+        })();
+    """
+
+    /** Injected once per page load: re-runs the phone-side read when the QR modal (or any QR
+     *  image) appears or changes, so the code is refreshed without a manual tap. */
+    const val OBSERVE_JS = """
+        (function() {
+            if (window.__hpvzObserver) return;
+            window.__hpvzObserver = true;
+            var last = '';
+            function current() {
+                var imgs = document.querySelectorAll('.delivery-qr__code-wrap img, img[src^="data:image/png;base64,"]');
+                var best = null;
+                for (var i = 0; i < imgs.length; i++) {
+                    var img = imgs[i];
+                    var src = img.src || '';
+                    if (src.indexOf('data:image/png;base64,') !== 0 || src.length > 262144) continue;
+                    var rect = img.getBoundingClientRect();
+                    var visible = rect.width > 1 && rect.height > 1;
+                    var w = img.naturalWidth || rect.width || 0;
+                    if (!best) { best = { src: src, w: w, visible: visible }; continue; }
+                    if (visible !== best.visible) { if (visible) best = { src: src, w: w, visible: visible }; continue; }
+                    if (w > best.w) best = { src: src, w: w, visible: visible };
+                }
+                return best ? best.src : '';
+            }
+            function notify() {
+                var src = current();
+                if (src !== last) {
+                    last = src;
+                    if (window.WbBridge && window.WbBridge.onQrChanged) window.WbBridge.onQrChanged();
+                }
+            }
+            var timer = null;
+            function schedule() {
+                if (timer) return;
+                timer = setTimeout(function() { timer = null; notify(); }, 300);
+            }
+            new MutationObserver(schedule).observe(document.body || document.documentElement,
+                { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+            notify();
         })();
     """
 
@@ -35,7 +156,14 @@ object WbCodeExtractor {
         val text = JSONTokener(raw).nextValue() as? String ?: return null
         val json = JSONObject(text)
         val qr = json.optString("qr").takeIf { it.startsWith(PNG_PREFIX) && it.length <= MAX_DATA_LENGTH }.orEmpty()
-        WbPageState(qr, json.optBoolean("login"), json.optBoolean("ready"))
+        val code = json.optString("code").takeIf { it.length == 6 && it.all { c -> c.isDigit() } }.orEmpty()
+        val statuses = json.optJSONArray("statuses")
+            ?.let { array -> (0 until array.length()).map { array.optString(it) } }.orEmpty()
+        val status = classifyPage(statuses, json.optString("text"))
+        WbPageState(
+            qr, code, json.optBoolean("login"), json.optBoolean("ready"),
+            status.hasReady, status.hasInTransit, status.isEmpty
+        )
     } catch (_: Exception) {
         null
     }

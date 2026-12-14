@@ -103,11 +103,11 @@ class OzonFetcher(private val context: Context) {
             webView.loadUrl(ORDER_LIST_URL)
 
             var attempt = 0
+            var pollsAfterLoad = 0
             val tick = object : Runnable {
                 override fun run() {
                     if (finished.get()) return
                     attempt++
-                    val isLast = attempt >= MAX_ATTEMPTS
                     webView.evaluateJavascript(OzonCodeExtractor.JS) { raw ->
                         if (finished.get()) return@evaluateJavascript
                         when (val extract = OzonCodeExtractor.parse(raw)) {
@@ -118,7 +118,11 @@ class OzonFetcher(private val context: Context) {
                             OzonCodeExtractor.Extract.None -> Unit
                         }
                     }
-                    if (isLast) {
+                    if (pageFinished) pollsAfterLoad++ else pollsAfterLoad = 0
+                    val done = attempt >= MAX_ATTEMPTS ||
+                        loginSeen || challengeSeen ||
+                        (pageFinished && pollsAfterLoad >= POLLS_AFTER_LOAD)
+                    if (done) {
                         mainHandler.postDelayed({
                             if (!finished.get()) {
                                 finish(
@@ -147,8 +151,11 @@ class OzonFetcher(private val context: Context) {
         private const val ORDER_LIST_URL = "https://www.ozon.ru/my/orderlist"
         private const val START_DELAY_MS = 2000L
         private const val POLL_MS = 1000L
-        private const val MAX_ATTEMPTS = 4
+        // The order list is a heavy SPA; a fixed short window keeps losing to slow loads. Poll
+        // until the page finishes (plus a couple of polls for late rendering) or the hard cap.
+        private const val MAX_ATTEMPTS = 12
+        private const val POLLS_AFTER_LOAD = 2
         private const val GRACE_MS = 500L
-        private const val FETCH_TIMEOUT_MS = 12_000L
+        private const val FETCH_TIMEOUT_MS = 16_000L
     }
 }

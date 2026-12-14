@@ -51,6 +51,7 @@ object WearSync {
                 wb.put("qrData", snapshot.wb.qrData)
                 wb.put("expiresAt", snapshot.wb.expiresAt ?: JSONObject.NULL)
                 wb.put("savedAt", snapshot.wb.savedAt ?: JSONObject.NULL)
+                wb.put("pickupCode", snapshot.wb.pickupCode ?: JSONObject.NULL)
             }
             val payload = JSONObject()
                 .put("version", 2)

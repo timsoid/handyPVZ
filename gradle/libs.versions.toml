@@ -13,9 +13,10 @@ appmetrica = "8.6.0"
 libadb = "3.1.1"
 sunSecurity = "1.1"
 conscrypt = "2.5.3"
+work = "2.9.1"
 junit = "4.13.2"
-wearAppCode = "5"
-wearAppName = "1.0.2"
+wearAppCode = "6"
+wearAppName = "1.1.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -29,6 +30,7 @@ play-services-wearable = { group = "com.google.android.gms", name = "play-servic
 libadb-android = { group = "com.github.MuntashirAkon", name = "libadb-android", version.ref = "libadb" }
 sun-security-android = { group = "com.github.MuntashirAkon", name = "sun-security-android", version.ref = "sunSecurity" }
 conscrypt-android = { group = "org.conscrypt", name = "conscrypt-android", version.ref = "conscrypt" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 appmetrica = { group = "io.appmetrica.analytics", name = "analytics", version.ref = "appmetrica" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

@@ -48,6 +48,15 @@
         <item name="iconPadding">6dp</item>
     </style>
 
+    <!-- Attention-grabbing filled button for required permissions -->
+    <style name="Widget.HandyPVZ.Button.Alert" parent="Widget.HandyPVZ.Button.Primary">
+        <item name="android:minHeight">48dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="cornerRadius">14dp</item>
+        <item name="backgroundTint">@color/alert</item>
+        <item name="rippleColor">@color/alert_ripple</item>
+    </style>
+
     <!-- Destructive: quiet text button with soft red tint -->
     <style name="Widget.HandyPVZ.Button.Logout" parent="Widget.Material3.Button.TextButton">
         <item name="android:minHeight">44dp</item>

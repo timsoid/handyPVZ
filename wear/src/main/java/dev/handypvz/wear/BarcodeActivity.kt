@@ -1,10 +1,14 @@
 package dev.handypvz.wear
 
 import android.app.Activity
+import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.GestureDetector
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -13,6 +17,7 @@ import android.widget.TextView
 import com.google.android.gms.tasks.Tasks
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.CapabilityClient
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +30,7 @@ import java.time.format.DateTimeFormatter
 
 class BarcodeActivity : Activity() {
 
+    private lateinit var root: View
     private lateinit var labelText: TextView
     private lateinit var cardImage: ImageView
     private lateinit var codeText: TextView
@@ -32,6 +38,10 @@ class BarcodeActivity : Activity() {
     private lateinit var messageText: TextView
     private lateinit var contactText: TextView
     private lateinit var backgroundImage: ImageView
+    private lateinit var pageIndicatorText: TextView
+    private lateinit var brightnessHudText: TextView
+    private lateinit var gestureDetector: GestureDetector
+    private lateinit var wearPrefs: SharedPreferences
     private var currentSnapshot: WearSnapshot? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
@@ -40,6 +50,7 @@ class BarcodeActivity : Activity() {
     private var selected: Marketplace? = null
     private var lastPreferred: Marketplace? = null
     private var bothAvailable = false
+    private var brightness = DEFAULT_BRIGHTNESS
 
     private enum class Marketplace { OZON, WB }
     private val handler = Handler(Looper.getMainLooper())
@@ -55,11 +66,17 @@ class BarcodeActivity : Activity() {
         Log.d(TAG, "keep-awake window over, screen may lock now")
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
+    private val hideBrightnessHud = Runnable {
+        brightnessHudText.animate().alpha(0f).setDuration(HUD_FADE_MS).withEndAction {
+            brightnessHudText.visibility = View.INVISIBLE
+        }.start()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         setContentView(R.layout.activity_barcode)
+        root = findViewById(R.id.root)
         labelText = findViewById(R.id.labelText)
         cardImage = findViewById(R.id.cardImage)
         codeText = findViewById(R.id.codeText)
@@ -67,7 +84,18 @@ class BarcodeActivity : Activity() {
         messageText = findViewById(R.id.messageText)
         contactText = findViewById(R.id.contactText)
         backgroundImage = findViewById(R.id.backgroundImage)
-        findViewById<View>(R.id.root).setOnClickListener { onScreenTap() }
+        pageIndicatorText = findViewById(R.id.pageIndicatorText)
+        brightnessHudText = findViewById(R.id.brightnessHudText)
+
+        wearPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        brightness = wearPrefs.getFloat(KEY_BRIGHTNESS, DEFAULT_BRIGHTNESS)
+        applyBrightness(showHud = false)
+
+        gestureDetector = GestureDetector(this, GestureListener())
+        root.isFocusable = true
+        root.isFocusableInTouchMode = true
+        root.setOnTouchListener { _, event -> gestureDetector.onTouchEvent(event) }
+        root.setOnGenericMotionListener { _, event -> handleRotary(event) }
 
         // Позиции заданы долями высоты экрана, чтобы не зависеть от конкретного разрешения.
         val height = resources.displayMetrics.heightPixels
@@ -79,14 +107,79 @@ class BarcodeActivity : Activity() {
         place(contactText, 0.60f, height)
     }
 
-    /** Максимальная яркость и «не гасить экран» ровно на KEEP_AWAKE_MS, потом часы блокируются как обычно. */
+    /** Держит экран включённым ровно KEEP_AWAKE_MS, потом часы блокируются как обычно. */
     private fun keepAwakeFor60Seconds() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.attributes = window.attributes.apply {
-            screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
-        }
         handler.removeCallbacks(releaseAwake)
         handler.postDelayed(releaseAwake, KEEP_AWAKE_MS)
+    }
+
+    private fun applyBrightness(showHud: Boolean) {
+        window.attributes = window.attributes.apply { screenBrightness = brightness }
+        if (showHud) showBrightnessHud()
+    }
+
+    private fun showBrightnessHud() {
+        brightnessHudText.text = getString(R.string.wear_brightness_hud, (brightness * 100).toInt())
+        brightnessHudText.visibility = View.VISIBLE
+        brightnessHudText.animate().cancel()
+        brightnessHudText.alpha = 1f
+        handler.removeCallbacks(hideBrightnessHud)
+        handler.postDelayed(hideBrightnessHud, HUD_VISIBLE_MS)
+    }
+
+    private fun setBrightness(value: Float) {
+        brightness = value.coerceIn(MIN_BRIGHTNESS, MAX_BRIGHTNESS)
+        wearPrefs.edit().putFloat(KEY_BRIGHTNESS, brightness).apply()
+        applyBrightness(showHud = true)
+    }
+
+    /** Цикл: 0.65 -> 0.30 -> 0.95 -> 0.65 -> ... */
+    private fun cycleBrightness() {
+        val next = when {
+            abs(brightness - BRIGHTNESS_MID) < BRIGHTNESS_EPS -> BRIGHTNESS_LOW
+            abs(brightness - BRIGHTNESS_LOW) < BRIGHTNESS_EPS -> BRIGHTNESS_HIGH
+            else -> BRIGHTNESS_MID
+        }
+        setBrightness(next)
+    }
+
+    private fun handleRotary(event: MotionEvent): Boolean {
+        if (event.action != MotionEvent.ACTION_SCROLL ||
+            event.source and InputDevice.SOURCE_ROTARY_ENCODER == 0
+        ) return false
+        val delta = event.getAxisValue(MotionEvent.AXIS_SCROLL)
+        setBrightness(brightness + delta * ROTARY_STEP)
+        return true
+    }
+
+    private inner class GestureListener : GestureDetector.SimpleOnGestureListener() {
+        private var swipeHandled = false
+
+        // Return true so the root view consumes ACTION_DOWN and keeps receiving
+        // MOVE/UP events; otherwise no gesture (tap or swipe) ever fires.
+        override fun onDown(e: MotionEvent): Boolean {
+            swipeHandled = false
+            return true
+        }
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            if (swipeHandled || !bothAvailable || e1 == null) return false
+            val threshold = SWIPE_THRESHOLD_DP * resources.displayMetrics.density
+            val dx = e2.x - e1.x
+            val dy = e2.y - e1.y
+            if (abs(dx) > threshold || abs(dy) > threshold) {
+                swipeHandled = true
+                toggleSelected()
+                return true
+            }
+            return false
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            cycleBrightness()
+            return true
+        }
     }
 
     private fun place(view: View, topFraction: Float, screenHeight: Int) {
@@ -97,6 +190,7 @@ class BarcodeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         keepAwakeFor60Seconds()
+        root.requestFocus()
         // Re-select the marketplace from the fresh snapshot every time the screen is opened.
         selected = null
         lastPreferred = null
@@ -147,12 +241,21 @@ class BarcodeActivity : Activity() {
                 render(ozon)
             }
             else -> {
-                setLabel(getString(R.string.wear_marketplace_ozon), updateRequired)
+                setLabel(getString(R.string.wear_app_label), updateRequired)
                 backgroundImage.setImageResource(R.drawable.bg_barcode)
                 renderEmpty(snapshot)
             }
         }
-        if (bothAvailable) appendSwitchHint()
+        updatePageIndicator(target)
+    }
+
+    private fun updatePageIndicator(target: Marketplace?) {
+        if (!bothAvailable) {
+            pageIndicatorText.visibility = View.GONE
+            return
+        }
+        pageIndicatorText.text = if (target == Marketplace.OZON) PAGE_DOTS_FIRST else PAGE_DOTS_SECOND
+        pageIndicatorText.visibility = View.VISIBLE
     }
 
     private fun setLabel(text: String, updateRequired: Boolean) {
@@ -163,8 +266,12 @@ class BarcodeActivity : Activity() {
     }
 
     private fun renderEmpty(snapshot: WearSnapshot) {
-        val noOrders = snapshot.ozonState == "no_order" || snapshot.wbState == "no_order"
-        showMessage(getString(if (noOrders) R.string.wear_no_orders else R.string.wear_no_code))
+        val message = when {
+            snapshot.ozonState == "no_order" || snapshot.wbState == "no_order" ||
+                snapshot.wbState == "in_transit" -> getString(R.string.wear_no_orders)
+            else -> getString(R.string.wear_no_code)
+        }
+        showMessage(message)
         contactText.text = snapshot.lastPhoneContact?.let {
             val date = java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
                 .format(DateTimeFormatter.ofPattern("dd.MM.yy 'в' HH:mm"))
@@ -174,12 +281,7 @@ class BarcodeActivity : Activity() {
         if (snapshot.ozonState == "unknown") requestRefresh(true)
     }
 
-    private fun appendSwitchHint() {
-        if (statusText.visibility != View.VISIBLE) return
-        statusText.append(" · ${getString(R.string.wear_switch_hint)}")
-    }
-
-    private fun onScreenTap() {
+    private fun toggleSelected() {
         if (!bothAvailable) return
         selected = when (selected) {
             Marketplace.OZON -> Marketplace.WB
@@ -188,37 +290,64 @@ class BarcodeActivity : Activity() {
         currentSnapshot?.let { renderSnapshot(it) }
     }
 
+    private fun formatWbCode(wb: WearStoredWbCode): String? {
+        val pickup = wb.pickupCode ?: return null
+        return if (pickup.length == 6 && pickup.all { it.isDigit() }) {
+            "${pickup.substring(0, 3)} ${pickup.substring(3)}"
+        } else {
+            pickup
+        }
+    }
+
+    private fun wbDate(wb: WearStoredWbCode): String? {
+        val dateMs = wb.expiresAt ?: wb.savedAt ?: return null
+        return java.time.Instant.ofEpochMilli(dateMs).atZone(MSK)
+            .format(DateTimeFormatter.ofPattern("dd.MM"))
+    }
+
     private fun showWb(wb: WearStoredWbCode) {
         val metrics = resources.displayMetrics
-        val size = (minOf(metrics.widthPixels, metrics.heightPixels) * 0.60f).toInt()
-        val bitmap = QrRenderer.render(wb.qrData, size)
+        val size = (minOf(metrics.widthPixels, metrics.heightPixels) * WB_QR_SIZE).toInt()
+        val corner = WB_CORNER_RADIUS_DP * resources.displayMetrics.density
+        val bitmap = QrRenderer.render(wb.qrData, size, corner)
         if (bitmap == null) {
             showMessage(getString(R.string.wear_qr_error))
             return
         }
-        place(cardImage, 0.21f, metrics.heightPixels)
-        place(statusText, 0.84f, metrics.heightPixels)
+        place(cardImage, WB_QR_TOP, metrics.heightPixels)
+        place(codeText, WB_CODE_TOP, metrics.heightPixels)
+        place(statusText, WB_STATUS_TOP, metrics.heightPixels)
         cardImage.setImageBitmap(bitmap)
         cardImage.visibility = View.VISIBLE
         labelText.visibility = View.VISIBLE
-        codeText.visibility = View.GONE
         statusText.visibility = View.VISIBLE
         messageText.visibility = View.GONE
         contactText.visibility = View.GONE
+
         val today = LocalDate.now(MSK).toEpochDay()
-        val stale = wb.isStale(System.currentTimeMillis(), today)
-        val expiry = wb.expiresAt
-        val unknownExpiry = expiry == null
-        statusText.text = when {
-            unknownExpiry && wb.savedAt == null -> getString(R.string.wear_wb_unknown_expiry)
-            unknownExpiry && stale -> getString(R.string.wear_stale)
-            stale -> getString(R.string.wear_wb_expired)
-            expiry != null -> getString(R.string.wear_wb_expiry,
-                java.time.Instant.ofEpochMilli(expiry).atZone(MSK)
-                    .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")))
-            else -> getString(R.string.wear_wb_unknown_expiry)
+        val now = System.currentTimeMillis()
+        val stale = wb.isStale(now, today)
+
+        val code = formatWbCode(wb)
+        if (code != null) {
+            codeText.text = code
+            codeText.visibility = View.VISIBLE
+        } else {
+            codeText.visibility = View.GONE
         }
-        statusText.setTextColor(getColor(if (stale || unknownExpiry) R.color.status_warn else R.color.status_ok))
+
+        val date = wbDate(wb)
+        statusText.text = when {
+            date == null -> getString(R.string.wear_wb_unknown_expiry)
+            stale -> "$date · ${getString(R.string.wear_stale)}"
+            else -> date
+        }
+        val warn = when {
+            wb.expiresAt != null -> stale
+            wb.savedAt != null -> stale
+            else -> true
+        }
+        statusText.setTextColor(getColor(if (warn) R.color.status_warn else R.color.status_ok))
         if (stale) requestRefresh(true)
     }
 
@@ -262,6 +391,7 @@ class BarcodeActivity : Activity() {
         val screenWidth = metrics.widthPixels
         val screenHeight = metrics.heightPixels
         place(cardImage, CARD_TOP, screenHeight)
+        place(codeText, CODE_TOP, screenHeight)
         place(statusText, STATUS_TOP, screenHeight)
 
         val cardWidth = (screenWidth * CARD_WIDTH).toInt()
@@ -276,7 +406,7 @@ class BarcodeActivity : Activity() {
         cardImage.setImageBitmap(bitmap)
 
         val date = LocalDate.ofEpochDay(stored.epochDay)
-            .format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            .format(DateTimeFormatter.ofPattern("dd.MM"))
         codeText.text = OzonBarcode.format(stored.code)
         statusText.text = if (stale) "$date · ${getString(R.string.wear_stale)}" else date
         statusText.setTextColor(getColor(if (stale) R.color.status_warn else R.color.status_ok))
@@ -348,6 +478,22 @@ class BarcodeActivity : Activity() {
         private const val REQUEST_INTERVAL_MS = 10_000L
         private const val KEEP_AWAKE_MS = 60_000L
         private val MSK: ZoneId = ZoneId.of("Europe/Moscow")
+        // Жесты и яркость.
+        private const val PREFS_NAME = "wear_prefs"
+        private const val KEY_BRIGHTNESS = "screen_brightness"
+        private const val DEFAULT_BRIGHTNESS = 0.65f
+        private const val BRIGHTNESS_LOW = 0.30f
+        private const val BRIGHTNESS_MID = 0.65f
+        private const val BRIGHTNESS_HIGH = 0.95f
+        private const val MIN_BRIGHTNESS = 0.20f
+        private const val MAX_BRIGHTNESS = 1.0f
+        private const val BRIGHTNESS_EPS = 0.05f
+        private const val ROTARY_STEP = 0.10f
+        private const val HUD_VISIBLE_MS = 1_500L
+        private const val HUD_FADE_MS = 300L
+        private const val SWIPE_THRESHOLD_DP = 40f
+        private const val PAGE_DOTS_FIRST = "\u25CF \u25CB"
+        private const val PAGE_DOTS_SECOND = "\u25CB \u25CF"
         // Геометрия в долях экрана (эталон 480x480): карточка 441x136, радиус ~20.
         // Центр карточки (0.5H) совпадает с тёмной полосой между яркими линиями фона (0.341H и 0.658H).
         private const val CARD_WIDTH = 0.92f
@@ -358,5 +504,11 @@ class BarcodeActivity : Activity() {
         private const val CARD_TOP = 0.3585f
         private const val CODE_TOP = 0.700f
         private const val STATUS_TOP = 0.800f
+        // WB: label on top, QR card centred inside the glowing frame, code and date below.
+        private const val WB_QR_TOP = 0.235f
+        private const val WB_QR_SIZE = 0.54f
+        private const val WB_CODE_TOP = 0.79f
+        private const val WB_STATUS_TOP = 0.90f
+        private const val WB_CORNER_RADIUS_DP = 6f
     }
 }

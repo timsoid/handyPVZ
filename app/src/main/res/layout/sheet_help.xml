@@ -51,6 +51,36 @@
                     android:text="@string/help_how_text" />
             </LinearLayout>
 
+            <!-- Watch gestures -->
+            <LinearLayout
+                style="@style/Widget.HandyPVZ.HelpCard"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/Widget.HandyPVZ.HelpCardTitle"
+                    android:text="@string/help_watch_gestures_title" />
+
+                <TextView
+                    style="@style/Widget.HandyPVZ.HelpCardText"
+                    android:text="@string/help_watch_gestures_text" />
+            </LinearLayout>
+
+            <!-- Wildberries -->
+            <LinearLayout
+                style="@style/Widget.HandyPVZ.HelpCard"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/Widget.HandyPVZ.HelpCardTitle"
+                    android:text="@string/help_wb_title" />
+
+                <TextView
+                    style="@style/Widget.HandyPVZ.HelpCardText"
+                    android:text="@string/help_wb_text" />
+            </LinearLayout>
+
             <!-- Important: Ozon notifications (amber accent) -->
             <LinearLayout
                 style="@style/Widget.HandyPVZ.HelpCard"
@@ -122,6 +152,14 @@
                 android:text="@string/help_link_telegram"
                 app:icon="@drawable/ic_chat" />
         </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/helpTestCodes"
+            style="@style/Widget.HandyPVZ.Button.Tonal"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="12dp"
+            android:text="@string/test_inject_codes" />
 
         <TextView
             android:layout_width="match_parent"

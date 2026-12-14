@@ -14,3 +14,10 @@
 
 # Keep stack traces readable in crash reports
 -keepattributes SourceFile,LineNumberTable
+
+# ---- WorkManager (experimental WB auto-refresh) ----
+# WorkManager persists work specs and reinstantiates workers via reflection; its Room-based
+# storage is also created reflectively, so keep the classes that would otherwise break under R8.
+-keep class androidx.work.** { *; }
+-dontwarn androidx.work.**
+-keep class dev.handypvz.WbAutoRefreshWorker { *; }

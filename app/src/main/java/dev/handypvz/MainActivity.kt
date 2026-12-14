@@ -15,10 +15,10 @@ import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -35,6 +35,7 @@ import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButtonToggleGroup
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
@@ -43,19 +44,31 @@ import java.time.format.DateTimeFormatter
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var wbWebView: WebView
+    private lateinit var tabs: MaterialButtonToggleGroup
     private lateinit var statusIcon: ImageView
-    private lateinit var loginNote: View
+    private lateinit var loginNote: TextView
     private lateinit var loginWarning: View
     private var refreshing = false
+    private var loggedIn = false
     private lateinit var resultText: TextView
     private lateinit var batteryDesc: TextView
     private lateinit var batteryButton: Button
     private lateinit var notifDesc: TextView
     private lateinit var notifButton: Button
+    private lateinit var ordersButton: Button
+    private lateinit var refreshButton: Button
+    private lateinit var logoutButton: Button
     private lateinit var panelController: PanelController
     private lateinit var watchVersionView: WatchVersionStatusView
     private lateinit var watchConnectionView: WatchConnectionView
     private lateinit var updateBanner: TextView
+    private var currentTab: Tab = Tab.OZON
+    private var wbLoaded = false
+    private var wbMainFrameError = false
+    private var wbFetchJob: Job? = null
+
+    private enum class Tab { OZON, WB }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,6 +76,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webView)
+        wbWebView = findViewById(R.id.wbWebView)
         resultText = findViewById(R.id.resultText)
         statusIcon = findViewById(R.id.statusIcon)
         loginNote = findViewById(R.id.loginNote)
@@ -76,9 +90,9 @@ class MainActivity : AppCompatActivity() {
             HtmlCompat.fromHtml(getString(R.string.notif_access_desc), HtmlCompat.FROM_HTML_MODE_LEGACY)
         )
         notifButton = findViewById(R.id.notifButton)
-        val ordersButton = findViewById<Button>(R.id.ordersButton)
-        val refreshButton = findViewById<Button>(R.id.refreshButton)
-        val logoutButton = findViewById<Button>(R.id.logoutButton)
+        ordersButton = findViewById(R.id.ordersButton)
+        refreshButton = findViewById(R.id.refreshButton)
+        logoutButton = findViewById(R.id.logoutButton)
         val donateButton = findViewById<Button>(R.id.donateButton)
         val helpButton = findViewById<Button>(R.id.helpButton)
         val installWatchButton = findViewById<Button>(R.id.installWatchButton)
@@ -91,47 +105,18 @@ class MainActivity : AppCompatActivity() {
             panelController.setWatchUpdateRequired(it)
         }.also { it.start() }
         watchConnectionView = WatchConnectionView(this, findViewById(R.id.watchConnectionStatus)).also { it.start() }
-        val tabs = findViewById<MaterialButtonToggleGroup>(R.id.marketplaceTabs)
-        val tabsTopPadding = tabs.paddingTop
-        ViewCompat.setOnApplyWindowInsetsListener(tabs) { view, insets ->
-            view.updatePadding(top = tabsTopPadding + insets.getInsets(WindowInsetsCompat.Type.systemBars()).top)
-            insets
-        }
-        // WB support is unfinished: keep the tab (and WbActivity entry point) debug-only
-        // so release builds don't expose it to users.
-        findViewById<View>(R.id.tabWb).visibility = if (BuildConfig.DEBUG) View.VISIBLE else View.GONE
-        tabs.check(R.id.tabOzon)
-        tabs.addOnButtonCheckedListener { _, buttonId, checked ->
-            if (buttonId == R.id.tabWb && checked) {
-                startActivity(Intent(this, WbActivity::class.java))
-                tabs.check(R.id.tabOzon)
-            }
-        }
-
-        // Keep the panel content clear of the gesture/navigation bar
-        val bottomPanel = findViewById<View>(R.id.bottomPanel)
-        val panelBottomPadding = bottomPanel.paddingBottom
-        ViewCompat.setOnApplyWindowInsetsListener(bottomPanel) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.updatePadding(bottom = panelBottomPadding + bars.bottom)
-            insets
-        }
-
-        requestNotificationPermissionIfNeeded()
-
-        batteryButton.setOnClickListener { requestBatteryExemption() }
-        notifButton.setOnClickListener { openNotificationAccessSettings() }
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
+        cookieManager.setAcceptThirdPartyCookies(wbWebView, true)
 
+        // Ozon WebView
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.userAgentString = WebUa.clean(webView)
         settings.cacheMode = WebSettings.LOAD_DEFAULT
-
         webView.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 Log.d(TAG, "webview title: $title")
@@ -143,7 +128,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                // The user may have just logged in (or out): re-evaluate the status badge
+                // The user may have just logged in (or out): re-evaluate the status badge.
+                val nowLoggedIn = OzonAuth.isLoggedIn()
+                if (nowLoggedIn && !loggedIn) refreshOzon(notify = false)
+                loggedIn = nowLoggedIn
                 if (!refreshing) renderStoredStatus()
             }
 
@@ -156,21 +144,53 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (savedInstanceState == null) {
-            webView.loadUrl(ORDER_LIST_URL)
+        // WB WebView (same process; shares the cookie jar, so logout clears only WB domains).
+        wbWebView.settings.javaScriptEnabled = true
+        wbWebView.settings.domStorageEnabled = true
+        wbWebView.settings.userAgentString = WebUa.clean(wbWebView)
+        wbWebView.webChromeClient = WebChromeClient()
+        wbWebView.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun onQrChanged() {
+                runOnUiThread { detectWb() }
+            }
+        }, "WbBridge")
+        wbWebView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                wbMainFrameError = false
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                // The user may have just logged in (or out): re-evaluate without reloading.
+                detectWb()
+                // Re-read the QR when the modal opens/changes, without a manual refresh.
+                view.evaluateJavascript(WbCodeExtractor.OBSERVE_JS, null)
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) wbMainFrameError = true
+            }
         }
 
         ordersButton.setOnClickListener {
-            webView.loadUrl(ORDER_LIST_URL)
+            if (currentTab == Tab.WB) {
+                ensureWbLoaded()
+                wbWebView.loadUrl(WbFetcher.DELIVERY_URL)
+            } else {
+                webView.loadUrl(ORDER_LIST_URL)
+            }
         }
-
+        refreshButton.setOnClickListener {
+            if (currentTab == Tab.WB) refreshWb() else refreshOzon(notify = true)
+        }
         logoutButton.setOnClickListener {
+            val wb = currentTab == Tab.WB
             MaterialAlertDialogBuilder(this, R.style.ThemeOverlay_HandyPVZ_Dialog)
-                .setTitle(R.string.logout_dialog_title)
-                .setMessage(R.string.logout_dialog_message)
+                .setTitle(if (wb) R.string.logout_wb_title else R.string.logout_dialog_title)
+                .setMessage(if (wb) R.string.logout_wb_message else R.string.logout_dialog_message)
                 .setNegativeButton(R.string.logout_dialog_cancel, null)
                 .setPositiveButton(R.string.logout_dialog_confirm) { _, _ ->
-                    clearSession()
+                    if (wb) clearWbSession() else clearOzonSession()
                 }
                 .show()
         }
@@ -181,10 +201,171 @@ class MainActivity : AppCompatActivity() {
         updateBanner = findViewById(R.id.updateBanner)
         updateBanner.setOnClickListener { (updateBanner.tag as? String)?.let { Links.open(this, it) } }
 
-        refreshButton.setOnClickListener { refreshOzon(notify = true) }
+        // Keep the panel content clear of the gesture/navigation bar
+        val bottomPanel = findViewById<View>(R.id.bottomPanel)
+        val panelBottomPadding = bottomPanel.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(bottomPanel) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.updatePadding(bottom = panelBottomPadding + bars.bottom)
+            insets
+        }
+
+        tabs = findViewById(R.id.marketplaceTabs)
+        val tabsTopPadding = tabs.paddingTop
+        ViewCompat.setOnApplyWindowInsetsListener(tabs) { view, insets ->
+            view.updatePadding(top = tabsTopPadding + insets.getInsets(WindowInsetsCompat.Type.systemBars()).top)
+            insets
+        }
+        findViewById<View>(R.id.tabWb).visibility = View.VISIBLE
+        tabs.addOnButtonCheckedListener { _, buttonId, checked ->
+            if (!checked) return@addOnButtonCheckedListener
+            applyTab(if (buttonId == R.id.tabWb) Tab.WB else Tab.OZON)
+        }
+        tabs.check(R.id.tabOzon)
+
+        requestNotificationPermissionIfNeeded()
+        batteryButton.setOnClickListener { requestBatteryExemption() }
+        notifButton.setOnClickListener { openNotificationAccessSettings() }
+
+        if (savedInstanceState == null) {
+            webView.loadUrl(ORDER_LIST_URL)
+        }
 
         // Auto-refresh only when the app is opened, not on every tab switch back to Ozon.
+        loggedIn = OzonAuth.isLoggedIn()
         maybeAutoFetch()
+    }
+
+    private fun applyTab(tab: Tab) {
+        currentTab = tab
+        val ozon = tab == Tab.OZON
+        webView.visibility = if (ozon) View.VISIBLE else View.GONE
+        wbWebView.visibility = if (ozon) View.GONE else View.VISIBLE
+        loginNote.setText(if (ozon) R.string.login_note else R.string.wb_login_note)
+        logoutButton.setText(if (ozon) R.string.btn_logout else R.string.btn_logout_wb)
+        if (ozon) {
+            refreshStoredStatus()
+        } else {
+            loginWarning.visibility = View.GONE
+            statusIcon.setImageResource(R.drawable.ic_box)
+            ensureWbLoaded()
+            refreshWbStatus()
+        }
+        updateBatteryUi()
+        updateNotificationUi()
+    }
+
+    private fun ensureWbLoaded() {
+        if (wbLoaded) return
+        wbLoaded = true
+        wbWebView.loadUrl(WbFetcher.DELIVERY_URL)
+    }
+
+    private fun refreshWbStatus() {
+        lifecycleScope.launch {
+            val snapshot = CodeStore.snapshot(this@MainActivity)
+            showWbState(snapshot)
+        }
+    }
+
+    private fun refreshWb() {
+        if (wbFetchJob?.isActive == true) return
+        ensureWbLoaded()
+        refreshButton.isEnabled = false
+        resultText.setTextColor(getColor(R.color.status_warn))
+        resultText.setText(R.string.status_refreshing)
+        wbFetchJob = lifecycleScope.launch {
+            val result = WbFetcher(wbWebView).fetch(reload = true)
+            refreshButton.isEnabled = true
+            applyWbResultToUi(applyWbResult(result))
+        }
+    }
+
+    private fun detectWb() {
+        if (wbFetchJob?.isActive == true) return
+        wbFetchJob = lifecycleScope.launch {
+            val result = WbFetcher(wbWebView).fetch(reload = false)
+            applyWbResultToUi(applyWbResult(result))
+        }
+    }
+
+    private suspend fun applyWbResult(result: WbFetchResult): Int? {
+        return when {
+            result is WbFetchResult.Success -> {
+                CodeStore.saveWb(this, result.qrData, pickupCode = result.pickupCode)
+                WearSync.pushSnapshot(this)
+                WbAutoRefreshScheduler.schedule(this)
+                null
+            }
+            wbMainFrameError -> R.string.wb_network_error
+            result is WbFetchResult.LoginRequired -> {
+                CodeStore.clearWb(this, "login_required")
+                WearSync.pushSnapshot(this)
+                null
+            }
+            result is WbFetchResult.NoOrder -> {
+                CodeStore.clearWb(this, if (result.hasInTransit) "in_transit" else "no_order")
+                WearSync.pushSnapshot(this)
+                null
+            }
+            else -> R.string.wb_fetch_failed
+        }
+    }
+
+    private fun applyWbResultToUi(errorText: Int?) {
+        if (currentTab != Tab.WB) return
+        if (errorText != null) {
+            resultText.setTextColor(getColor(R.color.status_err))
+            resultText.text = getString(errorText)
+        } else {
+            refreshWbStatus()
+        }
+    }
+
+    private fun showWbState(snapshot: CodeSnapshot) {
+        val state = snapshot.wbState
+        statusIcon.setImageResource(R.drawable.ic_box)
+        loginWarning.visibility = View.GONE
+        when (state) {
+            "ready" -> {
+                loginNote.visibility = View.GONE
+                val wb = snapshot.wb
+                val code = wb?.pickupCode?.takeIf { it.isNotBlank() }
+                val date = wb?.let(::wbDate)
+                val stale = wb?.isStale() ?: false
+                resultText.text = if (code != null && date != null) {
+                    getString(R.string.status_code, code, date) +
+                        if (stale) getString(R.string.status_stale) else ""
+                } else {
+                    getString(R.string.wb_ready)
+                }
+                resultText.setTextColor(getColor(if (stale) R.color.status_warn else R.color.status_ok))
+            }
+            "no_order", "in_transit" -> {
+                loginNote.setText(R.string.status_logged_in_orders)
+                loginNote.visibility = View.VISIBLE
+                resultText.setTextColor(getColor(R.color.status_idle))
+                resultText.setText(R.string.wb_no_orders)
+            }
+            "login_required" -> {
+                loginNote.setText(R.string.wb_login_note)
+                loginNote.visibility = View.VISIBLE
+                resultText.setTextColor(getColor(R.color.status_warn))
+                resultText.setText(R.string.wb_login_required)
+            }
+            else -> {
+                loginNote.setText(R.string.wb_login_note)
+                loginNote.visibility = View.VISIBLE
+                resultText.setTextColor(getColor(R.color.status_warn))
+                resultText.setText(R.string.wb_no_code)
+            }
+        }
+    }
+
+    private fun wbDate(wb: StoredWbCode): String? {
+        val dateMs = wb.expiresAt ?: wb.savedAt ?: return null
+        return java.time.Instant.ofEpochMilli(dateMs).atZone(MSK)
+            .format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
     }
 
     private fun refreshOzon(notify: Boolean) {
@@ -204,17 +385,17 @@ class MainActivity : AppCompatActivity() {
                 }
                 is FetchResult.NoOrder -> {
                     if (CodeStore.markNoOrder(this@MainActivity)) WearSync.pushNoCode(this@MainActivity)
-                    resultText.setTextColor(getColor(R.color.status_idle))
-                    resultText.text = getString(R.string.status_no_orders)
+                    showNoOrders()
                 }
                 is FetchResult.CodeUnavailable -> {
-                    if (CodeStore.markOzonUnavailable(this@MainActivity)) WearSync.pushSnapshot(this@MainActivity)
                     resultText.setTextColor(getColor(R.color.status_warn))
                     resultText.text = getString(R.string.status_code_unavailable)
                 }
                 is FetchResult.SessionExpired -> {
+                    val wasActive = CodeStore.isOzonSessionActive(this@MainActivity)
+                    CodeStore.markOzonSessionExpired(this@MainActivity)
                     showLoginRequired()
-                    if (notify) Notifier.sessionExpired(this@MainActivity)
+                    if (notify && wasActive) Notifier.sessionExpired(this@MainActivity)
                 }
                 else -> {
                     resultText.setTextColor(getColor(R.color.status_err))
@@ -222,6 +403,20 @@ class MainActivity : AppCompatActivity() {
                     if (notify) Notifier.fetchFailed(this@MainActivity)
                 }
             }
+        }
+    }
+
+    /** Debug-only: fake a pickup order in both marketplaces and push it to the watch. */
+    private fun injectTestCodes() {
+        val today = LocalDate.now(MSK).toEpochDay()
+        val ozonCode = TEST_OZON_CODE
+        val wbQr = TEST_WB_QR
+        lifecycleScope.launch {
+            CodeStore.saveCode(this@MainActivity, ozonCode, today)
+            CodeStore.saveWb(this@MainActivity, wbQr, pickupCode = "123456")
+            WearSync.pushSnapshot(this@MainActivity)
+            resultText.setTextColor(getColor(R.color.status_ok))
+            resultText.text = getString(R.string.test_injected, ozonCode)
         }
     }
 
@@ -238,7 +433,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshStoredStatus()
+        if (currentTab == Tab.WB) refreshWbStatus() else refreshStoredStatus()
         updateBatteryUi()
         updateNotificationUi()
         panelController.sync()
@@ -262,6 +457,10 @@ class MainActivity : AppCompatActivity() {
         val content = layoutInflater.inflate(R.layout.sheet_help, null)
         content.findViewById<View>(R.id.helpGithub).setOnClickListener { Links.open(this, GITHUB_URL) }
         content.findViewById<View>(R.id.helpTelegram).setOnClickListener { Links.open(this, TELEGRAM_GROUP_URL) }
+        content.findViewById<View>(R.id.helpTestCodes).setOnClickListener {
+            dialog.dismiss()
+            injectTestCodes()
+        }
         content.findViewById<TextView>(R.id.helpVersion).text =
             getString(R.string.help_version, BuildConfig.VERSION_NAME)
         dialog.setContentView(content)
@@ -272,21 +471,71 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun clearSession() {
+    private fun clearOzonSession() {
         webView.stopLoading()
-        CookieManager.getInstance().removeAllCookies {
-            CookieManager.getInstance().flush()
-            webView.clearHistory()
-            webView.clearCache(true)
-            WebStorage.getInstance().deleteAllData()
-            lifecycleScope.launch {
-                CodeStore.clearOrder(this@MainActivity)
-                WearSync.pushNoCode(this@MainActivity)
+        clearMarketplaceCookies(OZON_COOKIE_HOSTS, OZON_COOKIE_DOMAIN)
+        clearWebStorage(webView)
+        webView.clearHistory()
+        webView.clearCache(true)
+        lifecycleScope.launch {
+            CodeStore.clearOrder(this@MainActivity)
+            WearSync.pushNoCode(this@MainActivity)
+            if (currentTab == Tab.OZON) {
                 resultText.setTextColor(getColor(R.color.status_warn))
                 resultText.text = getString(R.string.status_session_cleared)
-                webView.loadUrl(ORDER_LIST_URL)
+            }
+            webView.loadUrl(ORDER_LIST_URL)
+        }
+    }
+
+    private fun clearWbSession() {
+        wbFetchJob?.cancel()
+        refreshButton.isEnabled = false
+        wbWebView.stopLoading()
+        clearMarketplaceCookies(WB_COOKIE_HOSTS, WB_COOKIE_DOMAIN)
+        clearWebStorage(wbWebView)
+        wbWebView.clearHistory()
+        wbWebView.clearCache(true)
+        lifecycleScope.launch {
+            CodeStore.clearWb(this@MainActivity, "login_required")
+            WearSync.pushSnapshot(this@MainActivity)
+            refreshButton.isEnabled = true
+            if (currentTab == Tab.WB) {
+                resultText.setTextColor(getColor(R.color.status_warn))
+                resultText.text = getString(R.string.wb_session_cleared)
+            }
+            wbWebView.loadUrl(WbFetcher.DELIVERY_URL)
+        }
+    }
+
+    /**
+     * CookieManager.getCookie() returns only name=value pairs (no Domain attribute), so expire each
+     * known cookie name both as a host-only cookie and with an explicit Domain for every relevant
+     * marketplace host (including the leading-dot root form).
+     */
+    private fun clearMarketplaceCookies(hosts: List<String>, rootDomain: String) {
+        val cm = CookieManager.getInstance()
+        val names = linkedSetOf<String>()
+        for (host in hosts + rootDomain) {
+            val raw = cm.getCookie("https://$host/").orEmpty()
+            for (pair in raw.split(';')) {
+                val name = pair.substringBefore('=').trim()
+                if (name.isNotEmpty()) names += name
             }
         }
+        for (name in names) {
+            for (host in hosts + rootDomain) {
+                val url = "https://$host/"
+                cm.setCookie(url, "$name=; Max-Age=0; Path=/")
+                cm.setCookie(url, "$name=; Max-Age=0; Path=/; Domain=$host")
+            }
+            cm.setCookie("https://$rootDomain/", "$name=; Max-Age=0; Path=/; Domain=.$rootDomain")
+        }
+        cm.flush()
+    }
+
+    private fun clearWebStorage(view: WebView) {
+        view.evaluateJavascript("localStorage.clear(); sessionStorage.clear();", null)
     }
 
     private fun isBatteryExempt(): Boolean {
@@ -296,8 +545,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateBatteryUi() {
         val exempt = isBatteryExempt()
-        batteryDesc.visibility = if (exempt) View.GONE else View.VISIBLE
-        batteryButton.visibility = if (exempt) View.GONE else View.VISIBLE
+        val ozon = currentTab == Tab.OZON
+        batteryDesc.visibility = if (ozon && !exempt) View.VISIBLE else View.GONE
+        batteryButton.visibility = if (ozon && !exempt) View.VISIBLE else View.GONE
     }
 
     private fun requestBatteryExemption() {
@@ -344,6 +594,13 @@ class MainActivity : AppCompatActivity() {
         resultText.text = getString(R.string.status_login_required)
     }
 
+    private fun showNoOrders() {
+        resultText.setTextColor(getColor(R.color.status_idle))
+        resultText.text = getString(R.string.status_no_orders)
+        loginNote.setText(R.string.status_logged_in_orders)
+        loginNote.visibility = View.VISIBLE
+    }
+
     private fun showState(
         stored: StoredCode?,
         hasOrder: Boolean,
@@ -356,13 +613,21 @@ class MainActivity : AppCompatActivity() {
         }
         setLoginRequired(false)
         if (stored == null) {
-            resultText.setTextColor(getColor(R.color.status_warn))
-            resultText.text = getString(R.string.status_no_code)
+            if (ozonState == "no_order") {
+                showNoOrders()
+            } else {
+                resultText.setTextColor(getColor(R.color.status_warn))
+                resultText.text = getString(R.string.status_no_code)
+            }
             return
         }
         if (!hasOrder) {
-            resultText.setTextColor(getColor(R.color.status_idle))
-            resultText.text = getString(if (ozonState == "no_order") R.string.status_no_orders else R.string.status_code_unavailable)
+            if (ozonState == "no_order") {
+                showNoOrders()
+            } else {
+                resultText.setTextColor(getColor(R.color.status_idle))
+                resultText.text = getString(R.string.status_code_unavailable)
+            }
             return
         }
         val date = LocalDate.ofEpochDay(stored.epochDay)
@@ -386,8 +651,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateNotificationUi() {
         val granted = isNotificationAccessGranted()
-        notifDesc.visibility = if (granted) View.GONE else View.VISIBLE
-        notifButton.visibility = if (granted) View.GONE else View.VISIBLE
+        val ozon = currentTab == Tab.OZON
+        notifDesc.visibility = if (ozon && !granted) View.VISIBLE else View.GONE
+        notifButton.visibility = if (ozon && !granted) View.VISIBLE else View.GONE
     }
 
     private fun openNotificationAccessSettings() {
@@ -405,18 +671,35 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
+        val ozon = Bundle().also { webView.saveState(it) }
+        outState.putBundle(KEY_OZON_STATE, ozon)
+        if (wbLoaded) {
+            val wb = Bundle().also { wbWebView.saveState(it) }
+            outState.putBundle(KEY_WB_STATE, wb)
+        }
+        outState.putBoolean(KEY_WB_LOADED, wbLoaded)
+        outState.putString(KEY_TAB, currentTab.name)
     }
 
     override fun onDestroy() {
         watchVersionView.stop()
         watchConnectionView.stop()
+        wbFetchJob?.cancel()
+        webView.destroy()
+        wbWebView.destroy()
         super.onDestroy()
     }
 
     override fun onRestoreInstanceState(savedInstanceState: Bundle) {
         super.onRestoreInstanceState(savedInstanceState)
-        webView.restoreState(savedInstanceState)
+        savedInstanceState.getBundle(KEY_OZON_STATE)?.let { webView.restoreState(it) }
+        wbLoaded = savedInstanceState.getBoolean(KEY_WB_LOADED, false)
+        if (wbLoaded) {
+            savedInstanceState.getBundle(KEY_WB_STATE)?.let { wbWebView.restoreState(it) }
+        }
+        val tab = savedInstanceState.getString(KEY_TAB)
+            ?.let { runCatching { Tab.valueOf(it) }.getOrNull() } ?: Tab.OZON
+        tabs.check(if (tab == Tab.WB) R.id.tabWb else R.id.tabOzon)
     }
 
     companion object {
@@ -426,6 +709,16 @@ class MainActivity : AppCompatActivity() {
         private const val TELEGRAM_GROUP_URL = "https://t.me/+jZOjtFSWPWpiODYy"
         private const val DONATE_URL = "https://pay.cloudtips.ru/p/eabd1029"
         private const val AUTO_FETCH_COOLDOWN_MS = 30_000L
+        private const val TEST_OZON_CODE = "12345678*1234"
+        private const val TEST_WB_QR = "https://wb.ru/pickup/test-123456789"
+        private const val KEY_OZON_STATE = "ozon_web_state"
+        private const val KEY_WB_STATE = "wb_web_state"
+        private const val KEY_WB_LOADED = "wb_loaded"
+        private const val KEY_TAB = "tab"
         private val MSK: ZoneId = ZoneId.of("Europe/Moscow")
+        private val OZON_COOKIE_HOSTS = listOf("www.ozon.ru", "id.ozon.ru")
+        private const val OZON_COOKIE_DOMAIN = "ozon.ru"
+        private val WB_COOKIE_HOSTS = listOf("www.wildberries.ru")
+        private const val WB_COOKIE_DOMAIN = "wildberries.ru"
     }
 }

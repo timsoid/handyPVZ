@@ -10,35 +10,75 @@ import androidx.core.app.NotificationManagerCompat
 
 object Notifier {
 
-    private const val CHANNEL_ID = "handypvz_problems"
-    private const val NOTIF_ID = 1001
+    private const val PROBLEMS_CHANNEL_ID = "handypvz_problems"
+    private const val ORDERS_CHANNEL_ID = "handypvz_orders"
+    private const val PROBLEMS_NOTIF_ID = 1001
+    private const val ORDERS_NOTIF_ID = 1002
 
     fun createChannel(context: Context) {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val problems = NotificationChannel(
+            PROBLEMS_CHANNEL_ID,
             context.getString(R.string.notif_channel),
             NotificationManager.IMPORTANCE_HIGH
         )
-        channel.description = context.getString(R.string.notif_channel_desc)
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        problems.description = context.getString(R.string.notif_channel_desc)
+        val orders = NotificationChannel(
+            ORDERS_CHANNEL_ID,
+            context.getString(R.string.notif_orders_channel),
+            NotificationManager.IMPORTANCE_HIGH
+        )
+        orders.description = context.getString(R.string.notif_orders_channel_desc)
+        manager.createNotificationChannel(problems)
+        manager.createNotificationChannel(orders)
     }
 
     fun sessionExpired(context: Context) =
-        show(context, context.getString(R.string.notif_session_title), context.getString(R.string.notif_session_text))
+        show(
+            context, PROBLEMS_CHANNEL_ID, PROBLEMS_NOTIF_ID,
+            context.getString(R.string.notif_session_title),
+            context.getString(R.string.notif_session_text)
+        )
+
+    fun wbSessionExpired(context: Context) =
+        show(
+            context, PROBLEMS_CHANNEL_ID, PROBLEMS_NOTIF_ID,
+            context.getString(R.string.notif_wb_session_title),
+            context.getString(R.string.notif_wb_session_text)
+        )
 
     fun fetchFailed(context: Context) =
-        show(context, context.getString(R.string.notif_fail_title), context.getString(R.string.notif_fail_text))
+        show(
+            context, PROBLEMS_CHANNEL_ID, PROBLEMS_NOTIF_ID,
+            context.getString(R.string.notif_fail_title),
+            context.getString(R.string.notif_fail_text)
+        )
 
     fun orderReady(context: Context) =
-        show(context, context.getString(R.string.notif_order_title), context.getString(R.string.notif_order_text))
+        show(
+            context, ORDERS_CHANNEL_ID, ORDERS_NOTIF_ID,
+            context.getString(R.string.notif_order_title),
+            context.getString(R.string.notif_order_text)
+        )
 
-    private fun show(context: Context, title: String, text: String) {
+    fun wbOrderReady(context: Context, pickupCode: String?) {
+        val text = pickupCode?.takeIf { it.isNotBlank() }
+            ?.let { context.getString(R.string.notif_wb_order_text_code, it) }
+            ?: context.getString(R.string.notif_wb_order_text)
+        show(
+            context, ORDERS_CHANNEL_ID, ORDERS_NOTIF_ID,
+            context.getString(R.string.notif_wb_order_title),
+            text
+        )
+    }
+
+    private fun show(context: Context, channelId: String, notifId: Int, title: String, text: String) {
         val intent = Intent(context, MainActivity::class.java)
         val pi = PendingIntent.getActivity(
             context, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_barcode)
             .setContentTitle(title)
             .setContentText(text)
@@ -46,7 +86,7 @@ object Notifier {
             .setContentIntent(pi)
             .build()
         try {
-            NotificationManagerCompat.from(context).notify(NOTIF_ID, notification)
+            NotificationManagerCompat.from(context).notify(notifId, notification)
         } catch (_: SecurityException) {
         }
     }

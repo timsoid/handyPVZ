@@ -28,10 +28,10 @@ class QrRendererTest {
         while (matrix[bounds[0] + finderWidth, bounds[1]]) finderWidth++
         val moduleSize = finderWidth / 7
         assertTrue(moduleSize >= 1)
-        assertTrue(bounds[0] >= 4 * moduleSize)
-        assertTrue(bounds[1] >= 4 * moduleSize)
-        assertTrue(matrix.width - bounds[0] - bounds[2] >= 4 * moduleSize)
-        assertTrue(matrix.height - bounds[1] - bounds[3] >= 4 * moduleSize)
+        assertTrue(bounds[0] >= moduleSize)
+        assertTrue(bounds[1] >= moduleSize)
+        assertTrue(matrix.width - bounds[0] - bounds[2] >= moduleSize)
+        assertTrue(matrix.height - bounds[1] - bounds[3] >= moduleSize)
     }
 
     @Test

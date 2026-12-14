@@ -15,7 +15,7 @@ import java.util.UUID
 private val Context.dataStore by preferencesDataStore("handypvz")
 
 data class StoredCode(val code: String, val epochDay: Long)
-data class StoredWbCode(val qrData: String, val expiresAt: Long?, val savedAt: Long?)
+data class StoredWbCode(val qrData: String, val expiresAt: Long?, val savedAt: Long?, val pickupCode: String? = null)
 
 /**
  * A WB QR is fresh until its explicit expiry, or — when the site reports no expiry — until the
@@ -46,10 +46,12 @@ object CodeStore {
     private val KEY_DATE = longPreferencesKey("date")
     private val KEY_HAS_ORDER = booleanPreferencesKey("has_order")
     private val KEY_OZON_STATE = stringPreferencesKey("ozon_state")
+    private val KEY_OZON_LOGGED_IN = booleanPreferencesKey("ozon_logged_in")
     private val KEY_OZON_NO_ORDER_MIGRATED = booleanPreferencesKey("ozon_no_order_migrated")
     private val KEY_WB_QR = stringPreferencesKey("wb_qr")
     private val KEY_WB_EXPIRES_AT = longPreferencesKey("wb_expires_at")
     private val KEY_WB_SAVED_AT = longPreferencesKey("wb_saved_at")
+    private val KEY_WB_CODE = stringPreferencesKey("wb_code")
     private val KEY_WB_STATE = stringPreferencesKey("wb_state")
     private val KEY_REVISION = longPreferencesKey("revision")
     private val KEY_SOURCE_ID = stringPreferencesKey("source_id")
@@ -87,7 +89,7 @@ object CodeStore {
                 prefs.contains(KEY_HAS_ORDER) -> "no_order"
                 else -> "unknown"
             },
-            wb = wbQr?.let { StoredWbCode(it, prefs[KEY_WB_EXPIRES_AT], prefs[KEY_WB_SAVED_AT]) },
+            wb = wbQr?.let { StoredWbCode(it, prefs[KEY_WB_EXPIRES_AT], prefs[KEY_WB_SAVED_AT], prefs[KEY_WB_CODE]) },
             wbState = prefs[KEY_WB_STATE] ?: "unknown"
         )
     }
@@ -101,6 +103,14 @@ object CodeStore {
 
     suspend fun getHasOrder(context: Context): Boolean {
         return context.dataStore.data.first()[KEY_HAS_ORDER] ?: false
+    }
+
+    /** True when a fetch succeeded while logged in — i.e. there is a session we could lose. */
+    suspend fun isOzonSessionActive(context: Context): Boolean =
+        context.dataStore.data.first()[KEY_OZON_LOGGED_IN] ?: false
+
+    suspend fun markOzonSessionExpired(context: Context) {
+        context.dataStore.edit { it[KEY_OZON_LOGGED_IN] = false }
     }
 
     /** Returns true once per day (MSK) to gate the update check; marks today as checked. */
@@ -122,6 +132,7 @@ object CodeStore {
             it[KEY_DATE] = epochDay
             it[KEY_HAS_ORDER] = true
             it[KEY_OZON_STATE] = "ready"
+            it[KEY_OZON_LOGGED_IN] = true
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
         }
     }
@@ -130,29 +141,16 @@ object CodeStore {
         context.dataStore.edit {
             it[KEY_HAS_ORDER] = false
             it[KEY_OZON_STATE] = "no_order"
+            it[KEY_OZON_LOGGED_IN] = false
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
         }
-    }
-
-    /** A missing code is not proof that no order exists. Keep any previously saved code. */
-    suspend fun markOzonUnavailable(context: Context): Boolean {
-        var changed = false
-        context.dataStore.edit {
-            val wasNoOrder = it[KEY_OZON_STATE] == "no_order" ||
-                (it[KEY_OZON_STATE] == null && it[KEY_HAS_ORDER] == false)
-            if (wasNoOrder) {
-                it[KEY_OZON_STATE] = "unknown"
-                it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
-                changed = true
-            }
-        }
-        return changed
     }
 
     /** Confirmed absence of a pickup order: mark it and tell the watch "no order". */
     suspend fun markNoOrder(context: Context): Boolean {
         var changed = false
         context.dataStore.edit {
+            it[KEY_OZON_LOGGED_IN] = true
             if (it[KEY_OZON_STATE] != "no_order" || it[KEY_HAS_ORDER] != false) {
                 it[KEY_HAS_ORDER] = false
                 it[KEY_OZON_STATE] = "no_order"
@@ -163,12 +161,13 @@ object CodeStore {
         return changed
     }
 
-    suspend fun saveWb(context: Context, qrData: String, expiresAt: Long? = null) {
+    suspend fun saveWb(context: Context, qrData: String, expiresAt: Long? = null, pickupCode: String? = null) {
         require(qrData.isNotEmpty())
         context.dataStore.edit {
             it[KEY_WB_QR] = qrData
             if (expiresAt == null) it.remove(KEY_WB_EXPIRES_AT) else it[KEY_WB_EXPIRES_AT] = expiresAt
             it[KEY_WB_SAVED_AT] = System.currentTimeMillis()
+            if (pickupCode.isNullOrBlank()) it.remove(KEY_WB_CODE) else it[KEY_WB_CODE] = pickupCode
             it[KEY_WB_STATE] = "ready"
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
         }
@@ -176,11 +175,12 @@ object CodeStore {
 
     /** Call only for a confirmed absence or logout, never for an ambiguous/network error. */
     suspend fun clearWb(context: Context, state: String) {
-        require(state == "no_order" || state == "login_required")
+        require(state == "no_order" || state == "in_transit" || state == "login_required")
         context.dataStore.edit {
             it.remove(KEY_WB_QR)
             it.remove(KEY_WB_EXPIRES_AT)
             it.remove(KEY_WB_SAVED_AT)
+            it.remove(KEY_WB_CODE)
             it[KEY_WB_STATE] = state
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
         }
