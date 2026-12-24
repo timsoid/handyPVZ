@@ -62,8 +62,7 @@ class WbOrderStatusTest {
             loginSeen = false,
             hasReady = status.hasReady,
             hasInTransit = status.hasInTransit,
-            isEmpty = status.isEmpty,
-            pageLoaded = true
+            isEmpty = status.isEmpty
         )
         assertEquals(WbFetchResult.NoOrder(hasInTransit = true), result)
     }
@@ -75,8 +74,7 @@ class WbOrderStatusTest {
             loginSeen = false,
             hasReady = status.hasReady,
             hasInTransit = status.hasInTransit,
-            isEmpty = status.isEmpty,
-            pageLoaded = true
+            isEmpty = status.isEmpty
         )
         assertFalse(result is WbFetchResult.NoOrder)
     }
@@ -87,9 +85,16 @@ class WbOrderStatusTest {
             loginSeen = false,
             hasReady = false,
             hasInTransit = false,
-            isEmpty = true,
-            pageLoaded = true
+            isEmpty = true
         )
         assertEquals(WbFetchResult.NoOrder(hasInTransit = false), result)
+    }
+
+    @Test
+    fun `loaded page without order evidence remains ambiguous`() {
+        assertEquals(
+            WbFetchResult.CodeUnavailable,
+            WbFetcher.finalResult(false, false, false, false)
+        )
     }
 }

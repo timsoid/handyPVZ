@@ -137,6 +137,24 @@ object CodeStore {
         }
     }
 
+    /** Persist a visible-page observation only when it changes the watch snapshot. */
+    suspend fun saveObservedCode(context: Context, code: String, epochDay: Long): Boolean {
+        var changed = false
+        context.dataStore.edit {
+            if (it[KEY_CODE] != code || it[KEY_DATE] != epochDay ||
+                it[KEY_OZON_STATE] != "ready" || it[KEY_HAS_ORDER] != true) {
+                it[KEY_CODE] = code
+                it[KEY_DATE] = epochDay
+                it[KEY_HAS_ORDER] = true
+                it[KEY_OZON_STATE] = "ready"
+                it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
+                changed = true
+            }
+            it[KEY_OZON_LOGGED_IN] = true
+        }
+        return changed
+    }
+
     suspend fun clearOrder(context: Context) {
         context.dataStore.edit {
             it[KEY_HAS_ORDER] = false

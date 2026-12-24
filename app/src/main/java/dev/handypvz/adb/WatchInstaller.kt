@@ -121,31 +121,17 @@ class WatchInstaller(context: Context) {
             val stream = manager.openStream("exec:cmd package install -t -r -S $size")
             val reply: String
             try {
-                val out = stream.openOutputStream()
-                val buf = ByteArray(32 * 1024)
-                var sent = 0L
-                var lastPercent = -1
                 apk.inputStream().use { input ->
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        sent += n
-                        val percent = (sent * 100 / size).toInt()
-                        if (percent != lastPercent) {
-                            lastPercent = percent
-                            onStep(Step.Installing(percent))
-                        }
+                    reply = transferApk(input, stream.openOutputStream(), stream.openInputStream(), size) {
+                        onStep(Step.Installing(it))
                     }
                 }
-                out.flush()
-                reply = stream.openInputStream().readBytes().toString(Charsets.UTF_8)
             } finally {
                 runCatching { stream.close() }
                 apk.delete()
             }
             Log.d(TAG, "install reply: $reply")
-            if (!reply.contains("Success")) {
+            if (!installReplySucceeded(reply)) {
                 val reason = reply.trim().lineSequence().lastOrNull { it.isNotBlank() }.orEmpty()
                 throw InstallException("$INSTALL_FAILED $reason".trim())
             }

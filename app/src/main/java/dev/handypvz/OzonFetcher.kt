@@ -127,9 +127,8 @@ class OzonFetcher(private val context: Context) {
                             if (!finished.get()) {
                                 finish(
                                     when {
-                                        loginSeen -> FetchResult.SessionExpired
+                                        loginSeen && !OzonAuth.isLoggedIn() -> FetchResult.SessionExpired
                                         challengeSeen -> FetchResult.CodeUnavailable
-                                        pageFinished -> FetchResult.NoOrder
                                         else -> FetchResult.CodeUnavailable
                                     }
                                 )

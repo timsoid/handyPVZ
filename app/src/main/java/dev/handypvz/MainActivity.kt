@@ -36,10 +36,14 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.button.MaterialButtonToggleGroup
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.coroutines.resume
 
 class MainActivity : AppCompatActivity() {
 
@@ -50,7 +54,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loginNote: TextView
     private lateinit var loginWarning: View
     private var refreshing = false
-    private var loggedIn = false
+    private var resumed = false
+    private var ozonPageLoaded = false
+    private var wbPageLoaded = false
+    private var ozonDetectJob: Job? = null
+    private var wbDetectJob: Job? = null
     private lateinit var resultText: TextView
     private lateinit var batteryDesc: TextView
     private lateinit var batteryButton: Button
@@ -125,14 +133,15 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 Log.d(TAG, "onPageStarted: $url")
+                ozonPageLoaded = false
+                ozonDetectJob?.cancel()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                // The user may have just logged in (or out): re-evaluate the status badge.
-                val nowLoggedIn = OzonAuth.isLoggedIn()
-                if (nowLoggedIn && !loggedIn) refreshOzon(notify = false)
-                loggedIn = nowLoggedIn
+                if (view.url != url) return
+                ozonPageLoaded = true
                 if (!refreshing) renderStoredStatus()
+                detectOzon()
             }
 
             override fun onReceivedHttpError(
@@ -158,13 +167,19 @@ class MainActivity : AppCompatActivity() {
         wbWebView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 wbMainFrameError = false
+                wbPageLoaded = false
+                wbDetectJob?.cancel()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                if (view.url != url) return
+                wbPageLoaded = true
                 // The user may have just logged in (or out): re-evaluate without reloading.
                 detectWb()
                 // Re-read the QR when the modal opens/changes, without a manual refresh.
-                view.evaluateJavascript(WbCodeExtractor.OBSERVE_JS, null)
+                if (isMarketplacePage(url, "www.wildberries.ru", "/lk/myorders/delivery")) {
+                    view.evaluateJavascript(WbCodeExtractor.OBSERVE_JS, null)
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -231,9 +246,6 @@ class MainActivity : AppCompatActivity() {
             webView.loadUrl(ORDER_LIST_URL)
         }
 
-        // Auto-refresh only when the app is opened, not on every tab switch back to Ozon.
-        loggedIn = OzonAuth.isLoggedIn()
-        maybeAutoFetch()
     }
 
     private fun applyTab(tab: Tab) {
@@ -244,12 +256,16 @@ class MainActivity : AppCompatActivity() {
         loginNote.setText(if (ozon) R.string.login_note else R.string.wb_login_note)
         logoutButton.setText(if (ozon) R.string.btn_logout else R.string.btn_logout_wb)
         if (ozon) {
+            wbDetectJob?.cancel()
             refreshStoredStatus()
+            detectOzon()
         } else {
+            ozonDetectJob?.cancel()
             loginWarning.visibility = View.GONE
             statusIcon.setImageResource(R.drawable.ic_box)
             ensureWbLoaded()
             refreshWbStatus()
+            detectWb()
         }
         updateBatteryUi()
         updateNotificationUi()
@@ -270,6 +286,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshWb() {
         if (wbFetchJob?.isActive == true) return
+        wbDetectJob?.cancel()
         ensureWbLoaded()
         refreshButton.isEnabled = false
         resultText.setTextColor(getColor(R.color.status_warn))
@@ -282,18 +299,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun detectWb() {
-        if (wbFetchJob?.isActive == true) return
-        wbFetchJob = lifecycleScope.launch {
+        if (!resumed || currentTab != Tab.WB || !wbPageLoaded || wbMainFrameError ||
+            !isMarketplacePage(wbWebView.url, "www.wildberries.ru", "/lk/myorders/delivery") ||
+            wbFetchJob?.isActive == true || wbDetectJob?.isActive == true) return
+        wbDetectJob = lifecycleScope.launch {
             val result = WbFetcher(wbWebView).fetch(reload = false)
-            applyWbResultToUi(applyWbResult(result))
+            if (!isMarketplacePage(wbWebView.url, "www.wildberries.ru", "/lk/myorders/delivery")) return@launch
+            // Missing or undecodable QR is ambiguous, and should not replace a stored status.
+            if (result !is WbFetchResult.CodeUnavailable) applyWbResultToUi(applyWbResult(result))
         }
     }
 
     private suspend fun applyWbResult(result: WbFetchResult): Int? {
         return when {
             result is WbFetchResult.Success -> {
-                CodeStore.saveWb(this, result.qrData, pickupCode = result.pickupCode)
-                WearSync.pushSnapshot(this)
+                val previous = CodeStore.snapshot(this)
+                val stored = previous.wb
+                if (previous.wbState != "ready" || stored == null || stored.qrData != result.qrData ||
+                    stored.pickupCode.orEmpty() != result.pickupCode || stored.isStale()) {
+                    CodeStore.saveWb(this, result.qrData, pickupCode = result.pickupCode)
+                    WearSync.pushSnapshot(this)
+                }
                 WbAutoRefreshScheduler.schedule(this)
                 null
             }
@@ -369,6 +395,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshOzon(notify: Boolean) {
+        if (refreshing) return
+        ozonDetectJob?.cancel()
         refreshing = true
         setLoginRequired(false)
         resultText.setTextColor(getColor(R.color.status_warn))
@@ -381,29 +409,79 @@ class MainActivity : AppCompatActivity() {
                 is FetchResult.Success -> {
                     CodeStore.saveCode(this@MainActivity, result.code, today)
                     WearSync.push(this@MainActivity, result.code, today)
-                    showState(StoredCode(result.code, today), hasOrder = true, loggedIn = true)
+                    if (currentTab == Tab.OZON) {
+                        showState(StoredCode(result.code, today), hasOrder = true, loggedIn = true)
+                    }
                 }
                 is FetchResult.NoOrder -> {
                     if (CodeStore.markNoOrder(this@MainActivity)) WearSync.pushNoCode(this@MainActivity)
-                    showNoOrders()
+                    if (currentTab == Tab.OZON) showNoOrders()
                 }
                 is FetchResult.CodeUnavailable -> {
-                    resultText.setTextColor(getColor(R.color.status_warn))
-                    resultText.text = getString(R.string.status_code_unavailable)
+                    val snapshot = CodeStore.snapshot(this@MainActivity)
+                    if (currentTab == Tab.OZON) {
+                        if (snapshot.ozonState == "ready" && snapshot.ozonHasOrder &&
+                            snapshot.ozon?.epochDay == today) {
+                            showState(snapshot.ozon, true, ozonState = snapshot.ozonState)
+                        } else {
+                            resultText.setTextColor(getColor(R.color.status_warn))
+                            resultText.text = getString(R.string.status_code_unavailable)
+                        }
+                    }
                 }
                 is FetchResult.SessionExpired -> {
                     val wasActive = CodeStore.isOzonSessionActive(this@MainActivity)
                     CodeStore.markOzonSessionExpired(this@MainActivity)
-                    showLoginRequired()
+                    if (currentTab == Tab.OZON) showLoginRequired()
                     if (notify && wasActive) Notifier.sessionExpired(this@MainActivity)
                 }
                 else -> {
-                    resultText.setTextColor(getColor(R.color.status_err))
-                    resultText.text = getString(R.string.result_missing)
+                    if (currentTab == Tab.OZON) {
+                        resultText.setTextColor(getColor(R.color.status_err))
+                        resultText.text = getString(R.string.result_missing)
+                    }
                     if (notify) Notifier.fetchFailed(this@MainActivity)
                 }
             }
+            detectOzon()
         }
+    }
+
+    /** Inspect only the already loaded order page; never reload it or create another WebView. */
+    private fun detectOzon() {
+        if (!resumed || currentTab != Tab.OZON || !ozonPageLoaded || refreshing ||
+            !isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist") ||
+            ozonDetectJob?.isActive == true) return
+        ozonDetectJob = lifecycleScope.launch {
+            for (waitMs in longArrayOf(0L, 1_000L, 1_500L, 2_500L, 2_000L)) {
+                delay(waitMs)
+                if (!isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist")) return@launch
+                val raw = withTimeoutOrNull(800L) {
+                    suspendCancellableCoroutine<String> { continuation ->
+                        webView.evaluateJavascript(OzonCodeExtractor.JS) {
+                            if (continuation.isActive) continuation.resume(it)
+                        }
+                    }
+                } ?: continue
+                if (!isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist")) return@launch
+                val result = OzonCodeExtractor.parse(raw)
+                if (result is OzonCodeExtractor.Extract.Code) {
+                    val today = LocalDate.now(MSK).toEpochDay()
+                    if (CodeStore.saveObservedCode(this@MainActivity, result.value, today)) {
+                        // Also sends the legacy message for watches that do not support snapshots.
+                        WearSync.push(this@MainActivity, result.value, today)
+                    }
+                    if (currentTab == Tab.OZON) showState(StoredCode(result.value, today), true, loggedIn = true)
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun isMarketplacePage(url: String?, host: String, path: String): Boolean {
+        val uri = url?.let(Uri::parse) ?: return false
+        return uri.scheme == "https" && uri.host.equals(host, ignoreCase = true) &&
+            (uri.path == path || uri.path == "$path/")
     }
 
     /** Debug-only: fake a pickup order in both marketplaces and push it to the watch. */
@@ -420,26 +498,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private var lastAutoFetchMs = 0L
-
-    private fun maybeAutoFetch() {
-        if (!OzonAuth.isLoggedIn()) return
-        if (refreshing) return
-        val now = System.currentTimeMillis()
-        if (now - lastAutoFetchMs < AUTO_FETCH_COOLDOWN_MS) return
-        lastAutoFetchMs = now
-        refreshOzon(notify = false)
-    }
-
     override fun onResume() {
         super.onResume()
-        if (currentTab == Tab.WB) refreshWbStatus() else refreshStoredStatus()
+        resumed = true
+        if (currentTab == Tab.WB) {
+            refreshWbStatus()
+            detectWb()
+        } else {
+            refreshStoredStatus()
+            detectOzon()
+        }
         updateBatteryUi()
         updateNotificationUi()
         panelController.sync()
         WearSync.requestWatchVersion(this)
         watchConnectionView.refresh()
         checkForUpdate()
+    }
+
+    override fun onPause() {
+        resumed = false
+        ozonDetectJob?.cancel()
+        wbDetectJob?.cancel()
+        super.onPause()
     }
 
     private fun checkForUpdate() {
@@ -472,6 +553,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearOzonSession() {
+        ozonDetectJob?.cancel()
+        ozonPageLoaded = false
         webView.stopLoading()
         clearMarketplaceCookies(OZON_COOKIE_HOSTS, OZON_COOKIE_DOMAIN)
         clearWebStorage(webView)
@@ -490,6 +573,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearWbSession() {
         wbFetchJob?.cancel()
+        wbDetectJob?.cancel()
+        wbPageLoaded = false
         refreshButton.isEnabled = false
         wbWebView.stopLoading()
         clearMarketplaceCookies(WB_COOKIE_HOSTS, WB_COOKIE_DOMAIN)
@@ -564,7 +649,9 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStoredStatus() {
         lifecycleScope.launch {
             val snapshot = CodeStore.snapshot(this@MainActivity)
-            showState(snapshot.ozon, snapshot.ozonHasOrder, ozonState = snapshot.ozonState)
+            if (currentTab == Tab.OZON && !refreshing) {
+                showState(snapshot.ozon, snapshot.ozonHasOrder, ozonState = snapshot.ozonState)
+            }
             if (snapshot.ozon != null && snapshot.ozonHasOrder) {
                 WearSync.push(this@MainActivity, snapshot.ozon.code, snapshot.ozon.epochDay)
             } else if (snapshot.ozonState == "no_order") {
@@ -578,7 +665,9 @@ class MainActivity : AppCompatActivity() {
     private fun renderStoredStatus() {
         lifecycleScope.launch {
             val snapshot = CodeStore.snapshot(this@MainActivity)
-            showState(snapshot.ozon, snapshot.ozonHasOrder, ozonState = snapshot.ozonState)
+            if (currentTab == Tab.OZON && !refreshing) {
+                showState(snapshot.ozon, snapshot.ozonHasOrder, ozonState = snapshot.ozonState)
+            }
         }
     }
 
@@ -685,6 +774,8 @@ class MainActivity : AppCompatActivity() {
         watchVersionView.stop()
         watchConnectionView.stop()
         wbFetchJob?.cancel()
+        wbDetectJob?.cancel()
+        ozonDetectJob?.cancel()
         webView.destroy()
         wbWebView.destroy()
         super.onDestroy()
@@ -708,7 +799,6 @@ class MainActivity : AppCompatActivity() {
         private const val GITHUB_URL = "https://github.com/timsoid/handyPVZ"
         private const val TELEGRAM_GROUP_URL = "https://t.me/+jZOjtFSWPWpiODYy"
         private const val DONATE_URL = "https://pay.cloudtips.ru/p/eabd1029"
-        private const val AUTO_FETCH_COOLDOWN_MS = 30_000L
         private const val TEST_OZON_CODE = "12345678*1234"
         private const val TEST_WB_QR = "https://wb.ru/pickup/test-123456789"
         private const val KEY_OZON_STATE = "ozon_web_state"

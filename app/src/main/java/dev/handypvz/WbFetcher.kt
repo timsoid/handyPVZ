@@ -21,7 +21,6 @@ class WbFetcher(private val webView: WebView) {
         if (reload) webView.loadUrl(DELIVERY_URL)
         val outcome = withTimeoutOrNull(15_000L) {
             var loginSeen = false
-            var pageLoaded = false
             var hasReady = false
             var hasInTransit = false
             var isEmpty = false
@@ -41,7 +40,6 @@ class WbFetcher(private val webView: WebView) {
                     if (!reload) return@withTimeoutOrNull WbFetchResult.LoginRequired
                     loginSeen = true
                 }
-                pageLoaded = pageLoaded || state.ready
                 hasReady = hasReady || state.hasReady
                 hasInTransit = hasInTransit || state.hasInTransit
                 isEmpty = isEmpty || state.isEmpty
@@ -52,7 +50,7 @@ class WbFetcher(private val webView: WebView) {
                     if (decoded != null) return@withTimeoutOrNull WbFetchResult.Success(decoded, state.code)
                 }
             }
-            finalResult(loginSeen, hasReady, hasInTransit, isEmpty, pageLoaded)
+            finalResult(loginSeen, hasReady, hasInTransit, isEmpty)
         }
         outcome ?: WbFetchResult.CodeUnavailable
     }
@@ -65,14 +63,13 @@ class WbFetcher(private val webView: WebView) {
             loginSeen: Boolean,
             hasReady: Boolean,
             hasInTransit: Boolean,
-            isEmpty: Boolean,
-            pageLoaded: Boolean
+            isEmpty: Boolean
         ): WbFetchResult = when {
             loginSeen -> WbFetchResult.LoginRequired
             // A ready product was seen but its QR never decoded: keep it ambiguous.
             hasReady -> WbFetchResult.CodeUnavailable
             hasInTransit -> WbFetchResult.NoOrder(hasInTransit = true)
-            isEmpty || pageLoaded -> WbFetchResult.NoOrder(hasInTransit = false)
+            isEmpty -> WbFetchResult.NoOrder(hasInTransit = false)
             else -> WbFetchResult.CodeUnavailable
         }
     }

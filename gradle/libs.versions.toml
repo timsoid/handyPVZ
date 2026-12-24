@@ -15,8 +15,8 @@ sunSecurity = "1.1"
 conscrypt = "2.5.3"
 work = "2.9.1"
 junit = "4.13.2"
-wearAppCode = "6"
-wearAppName = "1.1.0"
+wearAppCode = "7"
+wearAppName = "1.1.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

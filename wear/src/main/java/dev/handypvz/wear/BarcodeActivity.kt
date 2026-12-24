@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.Log
+import android.util.TypedValue
 import android.view.GestureDetector
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -149,7 +153,7 @@ class BarcodeActivity : Activity() {
             event.source and InputDevice.SOURCE_ROTARY_ENCODER == 0
         ) return false
         val delta = event.getAxisValue(MotionEvent.AXIS_SCROLL)
-        setBrightness(brightness + delta * ROTARY_STEP)
+        setBrightness(brightness - delta * ROTARY_STEP)
         return true
     }
 
@@ -259,9 +263,36 @@ class BarcodeActivity : Activity() {
     }
 
     private fun setLabel(text: String, updateRequired: Boolean) {
-        labelText.text = text
-        if (updateRequired) labelText.append(" · ${getString(R.string.wear_update_needed)}")
-        labelText.setTextColor(getColor(if (updateRequired) R.color.status_warn else R.color.text_muted))
+        val metrics = resources.displayMetrics
+        val params = labelText.layoutParams as FrameLayout.LayoutParams
+        if (updateRequired) {
+            val label = SpannableStringBuilder(text).append('\n')
+            val warningStart = label.length
+            label.append(getString(R.string.wear_update_needed))
+            label.setSpan(
+                ForegroundColorSpan(getColor(R.color.status_warn)),
+                warningStart,
+                label.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            labelText.text = label
+            labelText.maxLines = 3
+            params.width = (metrics.widthPixels * UPDATE_LABEL_WIDTH).toInt()
+            params.height = (metrics.heightPixels * (WB_QR_TOP - UPDATE_LABEL_TOP)).toInt()
+            params.topMargin = (metrics.heightPixels * UPDATE_LABEL_TOP).toInt()
+            labelText.layoutParams = params
+            labelText.setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, TypedValue.COMPLEX_UNIT_SP)
+        } else {
+            labelText.text = text
+            labelText.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE)
+            labelText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            labelText.maxLines = 1
+            params.width = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.height = FrameLayout.LayoutParams.WRAP_CONTENT
+            params.topMargin = (metrics.heightPixels * LABEL_TOP).toInt()
+            labelText.layoutParams = params
+        }
+        labelText.setTextColor(getColor(R.color.text_muted))
         labelText.contentDescription = labelText.text
     }
 
@@ -501,6 +532,8 @@ class BarcodeActivity : Activity() {
         private const val CARD_RADIUS = 0.042f
         private const val BAR_HEIGHT = 0.72f
         private const val LABEL_TOP = 0.14f
+        private const val UPDATE_LABEL_TOP = 0.055f
+        private const val UPDATE_LABEL_WIDTH = 0.70f
         private const val CARD_TOP = 0.3585f
         private const val CODE_TOP = 0.700f
         private const val STATUS_TOP = 0.800f
