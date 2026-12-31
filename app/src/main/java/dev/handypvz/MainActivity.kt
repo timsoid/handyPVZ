@@ -292,9 +292,10 @@ class MainActivity : AppCompatActivity() {
         resultText.setTextColor(getColor(R.color.status_warn))
         resultText.setText(R.string.status_refreshing)
         wbFetchJob = lifecycleScope.launch {
+            val revision = CodeStore.snapshot(this@MainActivity).revision
             val result = WbFetcher(wbWebView).fetch(reload = true)
             refreshButton.isEnabled = true
-            applyWbResultToUi(applyWbResult(result))
+            applyWbResultToUi(applyWbResult(result, revision))
         }
     }
 
@@ -303,35 +304,37 @@ class MainActivity : AppCompatActivity() {
             !isMarketplacePage(wbWebView.url, "www.wildberries.ru", "/lk/myorders/delivery") ||
             wbFetchJob?.isActive == true || wbDetectJob?.isActive == true) return
         wbDetectJob = lifecycleScope.launch {
+            val revision = CodeStore.snapshot(this@MainActivity).revision
             val result = WbFetcher(wbWebView).fetch(reload = false)
             if (!isMarketplacePage(wbWebView.url, "www.wildberries.ru", "/lk/myorders/delivery")) return@launch
             // Missing or undecodable QR is ambiguous, and should not replace a stored status.
-            if (result !is WbFetchResult.CodeUnavailable) applyWbResultToUi(applyWbResult(result))
+            if (result !is WbFetchResult.CodeUnavailable) applyWbResultToUi(applyWbResult(result, revision))
         }
     }
 
-    private suspend fun applyWbResult(result: WbFetchResult): Int? {
+    private suspend fun applyWbResult(result: WbFetchResult, revision: Long): Int? {
         return when {
             result is WbFetchResult.Success -> {
                 val previous = CodeStore.snapshot(this)
                 val stored = previous.wb
                 if (previous.wbState != "ready" || stored == null || stored.qrData != result.qrData ||
                     stored.pickupCode.orEmpty() != result.pickupCode || stored.isStale()) {
-                    CodeStore.saveWb(this, result.qrData, pickupCode = result.pickupCode)
-                    WearSync.pushSnapshot(this)
+                    if (CodeStore.saveWb(this, result.qrData, pickupCode = result.pickupCode, expectedRevision = revision)) {
+                        WearSync.pushSnapshot(this)
+                    }
                 }
                 WbAutoRefreshScheduler.schedule(this)
                 null
             }
             wbMainFrameError -> R.string.wb_network_error
             result is WbFetchResult.LoginRequired -> {
-                CodeStore.clearWb(this, "login_required")
-                WearSync.pushSnapshot(this)
+                if (CodeStore.clearWb(this, "login_required", revision)) WearSync.pushSnapshot(this)
                 null
             }
             result is WbFetchResult.NoOrder -> {
-                CodeStore.clearWb(this, if (result.hasInTransit) "in_transit" else "no_order")
-                WearSync.pushSnapshot(this)
+                if (CodeStore.clearWb(this, if (result.hasInTransit) "in_transit" else "no_order", revision)) {
+                    WearSync.pushSnapshot(this)
+                }
                 null
             }
             else -> R.string.wb_fetch_failed
@@ -415,7 +418,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 is FetchResult.NoOrder -> {
                     if (CodeStore.markNoOrder(this@MainActivity)) WearSync.pushNoCode(this@MainActivity)
-                    if (currentTab == Tab.OZON) showNoOrders()
+                    if (currentTab == Tab.OZON) renderStoredStatus()
                 }
                 is FetchResult.CodeUnavailable -> {
                     val snapshot = CodeStore.snapshot(this@MainActivity)
@@ -453,16 +456,22 @@ class MainActivity : AppCompatActivity() {
             !isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist") ||
             ozonDetectJob?.isActive == true) return
         ozonDetectJob = lifecycleScope.launch {
-            for (waitMs in longArrayOf(0L, 1_000L, 1_500L, 2_500L, 2_000L)) {
+            val confirmation = OzonNoOrderConfirmation()
+            for ((index, waitMs) in longArrayOf(0L, 1_000L, 1_500L, 2_500L, 2_000L).withIndex()) {
                 delay(waitMs)
-                if (!isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist")) return@launch
+                if (!resumed || currentTab != Tab.OZON || !ozonPageLoaded || refreshing ||
+                    !isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist")) return@launch
                 val raw = withTimeoutOrNull(800L) {
                     suspendCancellableCoroutine<String> { continuation ->
                         webView.evaluateJavascript(OzonCodeExtractor.JS) {
                             if (continuation.isActive) continuation.resume(it)
                         }
                     }
-                } ?: continue
+                }
+                if (raw == null) {
+                    confirmation.observe(null)
+                    continue
+                }
                 if (!isMarketplacePage(webView.url, "www.ozon.ru", "/my/orderlist")) return@launch
                 val result = OzonCodeExtractor.parse(raw)
                 if (result is OzonCodeExtractor.Extract.Code) {
@@ -472,6 +481,12 @@ class MainActivity : AppCompatActivity() {
                         WearSync.push(this@MainActivity, result.value, today)
                     }
                     if (currentTab == Tab.OZON) showState(StoredCode(result.value, today), true, loggedIn = true)
+                    return@launch
+                }
+                confirmation.observe(result)
+                if (index >= 3 && confirmation.confirmed() && OzonAuth.isLoggedIn()) {
+                    if (CodeStore.markNoOrder(this@MainActivity)) WearSync.pushNoCode(this@MainActivity)
+                    if (currentTab == Tab.OZON) renderStoredStatus()
                     return@launch
                 }
             }

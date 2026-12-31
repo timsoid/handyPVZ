@@ -22,6 +22,7 @@ object WbHeadlessFetcher {
             settings.userAgentString = WebUa.clean(this)
         }
         try {
+            val revision = CodeStore.snapshot(context).revision
             val result = WbFetcher(webView).fetch()
             when (result) {
                 is WbFetchResult.Success -> {
@@ -30,21 +31,24 @@ object WbHeadlessFetcher {
                     val newCode = result.pickupCode.takeIf { it.isNotBlank() }
                     val pickupChanged = prevCode != newCode
                     val isNewOrder = previous.wbState != "ready" || pickupChanged
-                    CodeStore.saveWb(context, result.qrData, pickupCode = result.pickupCode)
-                    WearSync.pushSnapshot(context)
-                    if (notify && isNewOrder) Notifier.wbOrderReady(context, result.pickupCode)
+                    if (CodeStore.saveWb(context, result.qrData, pickupCode = result.pickupCode, expectedRevision = revision)) {
+                        WearSync.pushSnapshot(context)
+                        if (notify && isNewOrder) Notifier.wbOrderReady(context, result.pickupCode)
+                    }
                 }
                 WbFetchResult.LoginRequired -> {
                     val wasActive = CodeStore.snapshot(context).wbState.let {
                         it == "ready" || it == "no_order" || it == "in_transit"
                     }
-                    CodeStore.clearWb(context, "login_required")
-                    WearSync.pushSnapshot(context)
-                    if (notify && wasActive) Notifier.wbSessionExpired(context)
+                    if (CodeStore.clearWb(context, "login_required", revision)) {
+                        WearSync.pushSnapshot(context)
+                        if (notify && wasActive) Notifier.wbSessionExpired(context)
+                    }
                 }
                 is WbFetchResult.NoOrder -> {
-                    CodeStore.clearWb(context, if (result.hasInTransit) "in_transit" else "no_order")
-                    WearSync.pushSnapshot(context)
+                    if (CodeStore.clearWb(context, if (result.hasInTransit) "in_transit" else "no_order", revision)) {
+                        WearSync.pushSnapshot(context)
+                    }
                 }
                 WbFetchResult.CodeUnavailable -> Unit
             }

@@ -19,38 +19,46 @@ data class WbPageState(
     val ready: Boolean,
     val hasReady: Boolean,
     val hasInTransit: Boolean,
-    val isEmpty: Boolean
+    val isEmpty: Boolean,
+    val hasUnknown: Boolean
 )
 
 /** Classification of the WB delivery page into ready / in-transit / empty. */
-data class WbOrderStatus(val hasReady: Boolean, val hasInTransit: Boolean, val isEmpty: Boolean)
+data class WbOrderStatus(
+    val hasReady: Boolean,
+    val hasInTransit: Boolean,
+    val isEmpty: Boolean,
+    val hasUnknown: Boolean = false
+)
 
 /**
  * Classifies the page from the statuses of the product cards (e.g. "Сборка"). The page-wide text is
  * not reliable: WB always renders the personal "Покажите QR-код или назовите код…" block, even when
  * the only order is still being assembled. Falls back to the page text only when the page has no
- * product status elements at all. A status that is not a known in-transit one is treated as ready
- * (fail-open), so a pickup is never missed because WB reworded its "ready" label.
+ * product status elements at all. An unrecognised status is ambiguous: it is neither evidence
+ * that a pickup is ready nor that every order is still in transit.
  */
 fun classifyPage(statuses: List<String>, text: String): WbOrderStatus {
     val empty = EMPTY_MARKERS.any { text.contains(it, ignoreCase = true) }
     if (statuses.isEmpty()) {
         return WbOrderStatus(
             hasReady = FALLBACK_READY_MARKERS.any { text.contains(it, ignoreCase = true) },
-            hasInTransit = IN_TRANSIT_MARKERS.any { text.contains(it, ignoreCase = true) },
+            // A page-wide transit label does not account for cards that have not rendered.
+            hasInTransit = false,
             isEmpty = empty
         )
     }
     var ready = false
     var transit = false
+    var unknown = false
     for (status in statuses) {
         when {
             READY_STATUS_MARKERS.any { status.contains(it, ignoreCase = true) } -> ready = true
             IN_TRANSIT_MARKERS.any { status.contains(it, ignoreCase = true) } -> transit = true
-            else -> ready = true
+            else -> unknown = true
         }
     }
-    return WbOrderStatus(ready, transit, empty)
+    return WbOrderStatus(ready, transit, empty, unknown)
 }
 
 /** Statuses of a single product card that mean the order can be picked up. */
@@ -68,7 +76,7 @@ private val READY_STATUS_MARKERS = listOf(
 private val FALLBACK_READY_MARKERS = listOf("Готов к получению", "Можно забирать")
 private val IN_TRANSIT_MARKERS = listOf(
     "В пути", "Оформлен", "Отправлен", "Едет в пункт выдачи",
-    "Сборка", "Собирается", "Доставляется", "Ожидает отправки"
+    "Сборка", "Собирается", "Доставляется", "Ожидает отправки", "Дата изменилась"
 )
 private val EMPTY_MARKERS = listOf("Заказов пока нет", "Пока нет заказов", "Нет активных заказов")
 
@@ -162,7 +170,7 @@ object WbCodeExtractor {
         val status = classifyPage(statuses, json.optString("text"))
         WbPageState(
             qr, code, json.optBoolean("login"), json.optBoolean("ready"),
-            status.hasReady, status.hasInTransit, status.isEmpty
+            status.hasReady, status.hasInTransit, status.isEmpty, status.hasUnknown
         )
     } catch (_: Exception) {
         null

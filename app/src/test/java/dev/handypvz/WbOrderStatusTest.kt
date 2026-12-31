@@ -27,7 +27,7 @@ class WbOrderStatusTest {
 
     @Test
     fun `in transit statuses are in transit but not ready`() {
-        for (text in listOf("В пути", "Оформлен", "Отправлен", "Едет в пункт выдачи", "Сборка")) {
+        for (text in listOf("В пути", "Оформлен", "Отправлен", "Едет в пункт выдачи", "Сборка", "Дата изменилась")) {
             val status = classifyPage(listOf(text), qrBlockText)
             assertFalse("unexpected ready for: $text", status.hasReady)
             assertTrue("expected in transit for: $text", status.hasInTransit)
@@ -40,14 +40,64 @@ class WbOrderStatusTest {
     }
 
     @Test
-    fun `unrecognised status is treated as ready so pickup is not missed`() {
-        assertTrue(classifyPage(listOf("Ожидает вас"), qrBlockText).hasReady)
+    fun `unrecognised status is ambiguous rather than ready`() {
+        val status = classifyPage(listOf("Неизвестный статус"), qrBlockText)
+        assertFalse(status.hasReady)
+        assertTrue(status.hasUnknown)
+    }
+
+    @Test
+    fun `unknown order alongside in transit does not clear a potentially ready pickup`() {
+        val status = classifyPage(listOf("Дата изменилась", "Неизвестный статус"), qrBlockText)
+        assertEquals(
+            WbFetchResult.CodeUnavailable,
+            WbFetcher.finalResult(false, status.hasReady, status.hasInTransit, status.isEmpty, status.hasUnknown)
+        )
+    }
+
+    @Test
+    fun `changed delivery dates with personal QR mean orders are in transit`() {
+        val status = classifyPage(listOf("Дата изменилась", "Дата изменилась"), qrBlockText)
+        assertEquals(
+            WbFetchResult.NoOrder(hasInTransit = true),
+            WbFetcher.finalResult(false, status.hasReady, status.hasInTransit, status.isEmpty, status.hasUnknown)
+        )
     }
 
     @Test
     fun `qr block text alone is never ready when page has no statuses`() {
         val status = classifyPage(emptyList(), qrBlockText)
         assertFalse(status.hasReady)
+    }
+
+    @Test
+    fun `page wide transit text without rendered card is ambiguous`() {
+        val status = classifyPage(emptyList(), "В пути. $qrBlockText")
+        assertEquals(WbFetchResult.CodeUnavailable, WbFetcher.finalResult(false, status.hasReady, status.hasInTransit, status.isEmpty))
+    }
+
+    @Test
+    fun `transient unknown can recover but a ready observation prevents clearing`() {
+        val transit = WbFetchResult.NoOrder(hasInTransit = true)
+        val tracker = WbObservationTracker()
+        tracker.observe(WbFetchResult.CodeUnavailable)
+        repeat(2) { tracker.observe(transit) }
+        assertEquals(WbFetchResult.CodeUnavailable, tracker.result())
+        tracker.observe(transit)
+        assertEquals(transit, tracker.result())
+        tracker.observe(WbFetchResult.CodeUnavailable, hasReady = true)
+        repeat(3) { tracker.observe(transit) }
+        assertEquals(WbFetchResult.CodeUnavailable, tracker.result())
+    }
+
+    @Test
+    fun `missing observation breaks WB no order streak`() {
+        val tracker = WbObservationTracker()
+        val transit = WbFetchResult.NoOrder(hasInTransit = true)
+        repeat(2) { tracker.observe(transit) }
+        tracker.observe(null)
+        repeat(2) { tracker.observe(transit) }
+        assertEquals(WbFetchResult.CodeUnavailable, tracker.result())
     }
 
     @Test

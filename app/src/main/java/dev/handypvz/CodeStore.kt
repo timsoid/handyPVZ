@@ -164,11 +164,15 @@ object CodeStore {
         }
     }
 
-    /** Confirmed absence of a pickup order: mark it and tell the watch "no order". */
+    /** An order-list observation must not overwrite a fresh code from a concurrent fetch. */
     suspend fun markNoOrder(context: Context): Boolean {
         var changed = false
         context.dataStore.edit {
             it[KEY_OZON_LOGGED_IN] = true
+            val today = LocalDate.now(MSK).toEpochDay()
+            if (preserveFreshOzonCode(it[KEY_HAS_ORDER] == true, it[KEY_CODE], it[KEY_DATE], today)) {
+                return@edit
+            }
             if (it[KEY_OZON_STATE] != "no_order" || it[KEY_HAS_ORDER] != false) {
                 it[KEY_HAS_ORDER] = false
                 it[KEY_OZON_STATE] = "no_order"
@@ -179,29 +183,44 @@ object CodeStore {
         return changed
     }
 
-    suspend fun saveWb(context: Context, qrData: String, expiresAt: Long? = null, pickupCode: String? = null) {
+    suspend fun saveWb(
+        context: Context,
+        qrData: String,
+        expiresAt: Long? = null,
+        pickupCode: String? = null,
+        expectedRevision: Long? = null
+    ): Boolean {
         require(qrData.isNotEmpty())
+        var changed = false
         context.dataStore.edit {
+            if (expectedRevision != null && (it[KEY_REVISION] ?: 0) != expectedRevision) return@edit
             it[KEY_WB_QR] = qrData
             if (expiresAt == null) it.remove(KEY_WB_EXPIRES_AT) else it[KEY_WB_EXPIRES_AT] = expiresAt
             it[KEY_WB_SAVED_AT] = System.currentTimeMillis()
             if (pickupCode.isNullOrBlank()) it.remove(KEY_WB_CODE) else it[KEY_WB_CODE] = pickupCode
             it[KEY_WB_STATE] = "ready"
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
+            changed = true
         }
+        return changed
     }
 
-    /** Call only for a confirmed absence or logout, never for an ambiguous/network error. */
-    suspend fun clearWb(context: Context, state: String) {
+    /** Ignore an old fetch if another observation has changed the snapshot in the meantime. */
+    suspend fun clearWb(context: Context, state: String, expectedRevision: Long? = null): Boolean {
         require(state == "no_order" || state == "in_transit" || state == "login_required")
+        var changed = false
         context.dataStore.edit {
+            if (expectedRevision != null && (it[KEY_REVISION] ?: 0) != expectedRevision) return@edit
+            if (it[KEY_WB_STATE] == state && it[KEY_WB_QR] == null) return@edit
             it.remove(KEY_WB_QR)
             it.remove(KEY_WB_EXPIRES_AT)
             it.remove(KEY_WB_SAVED_AT)
             it.remove(KEY_WB_CODE)
             it[KEY_WB_STATE] = state
             it[KEY_REVISION] = (it[KEY_REVISION] ?: 0) + 1
+            changed = true
         }
+        return changed
     }
 }
 

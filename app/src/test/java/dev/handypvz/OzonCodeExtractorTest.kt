@@ -1,7 +1,10 @@
 package dev.handypvz
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URLEncoder
 
 class OzonCodeExtractorTest {
     @Test
@@ -35,5 +38,40 @@ class OzonCodeExtractorTest {
         assertEquals(OzonCodeExtractor.Extract.Challenge, OzonCodeExtractor.parse("\"__CHALLENGE__\""))
         assertEquals(OzonCodeExtractor.Extract.Login, OzonCodeExtractor.parse("\"__LOGIN__\""))
         assertEquals(OzonCodeExtractor.Extract.None, OzonCodeExtractor.parse("\"\""))
+    }
+
+    private fun statuses(vararg values: String): String = "\"__ORDER_STATUSES__:" +
+        values.joinToString("|") { URLEncoder.encode(it, "UTF-8") } + "\""
+
+    @Test
+    fun `only known non pickup order statuses establish no order`() {
+        assertEquals(OzonCodeExtractor.Extract.NoOrder, OzonCodeExtractor.parse(statuses("Доставим 2 января", "Получен 29 декабря")))
+        assertEquals(OzonCodeExtractor.Extract.NoOrder, OzonCodeExtractor.parse(statuses("В пути", "Отменён")))
+        for (unknown in listOf("Готов к получению", "Неизвестный статус", "Доставлен", "")) {
+            assertEquals(unknown, OzonCodeExtractor.Extract.None, OzonCodeExtractor.parse(statuses("Доставим завтра", unknown)))
+        }
+        assertEquals(OzonCodeExtractor.Extract.None, OzonCodeExtractor.parse("\"__ORDER_STATUSES__:%XX\""))
+    }
+
+    @Test
+    fun `no order requires consecutive observations`() {
+        val confirmation = OzonNoOrderConfirmation()
+        repeat(2) { confirmation.observe(OzonCodeExtractor.Extract.NoOrder) }
+        assertFalse(confirmation.confirmed())
+        confirmation.observe(null)
+        repeat(2) { confirmation.observe(OzonCodeExtractor.Extract.NoOrder) }
+        assertFalse(confirmation.confirmed())
+        confirmation.observe(OzonCodeExtractor.Extract.NoOrder)
+        assertTrue(confirmation.confirmed())
+        confirmation.observe(OzonCodeExtractor.Extract.None)
+        assertFalse(confirmation.confirmed())
+    }
+
+    @Test
+    fun `no order observations preserve a fresh code but can replace stale state`() {
+        assertTrue(preserveFreshOzonCode(true, "12345678*1234", 20000, 20000))
+        assertFalse(preserveFreshOzonCode(true, "12345678*1234", 19999, 20000))
+        assertFalse(preserveFreshOzonCode(false, "12345678*1234", 20000, 20000))
+        assertFalse(preserveFreshOzonCode(true, null, 20000, 20000))
     }
 }
